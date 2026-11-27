@@ -16,9 +16,16 @@ from voicedesigner.builtin import BUILTIN_EFFECTS
 from voicedesigner.vst import INFINITE_FLOOR, PluginHost
 from tests.engines import Tone
 
-PLUGINS = pipeline.plugins.names()
-needs_vst = pytest.mark.skipif(not PLUGINS, reason="no VST plugin installed")
 DEFAULT_PRESETS = tomllib.loads(resources.files("voicedesigner").joinpath("default_config.toml").read_text())["presets"]
+AVAILABLE = pipeline.plugins.names()
+# A bundle can hold hundreds of plugins (LSP), loaded when used: test the first of each bundle and the presets' ones
+_first_of_bundle = {}
+for _name, (_bundle, _) in pipeline.plugins._catalog.items():
+    _first_of_bundle.setdefault(_bundle or _name, _name)
+_preset_plugins = [link["plugin"] for preset in DEFAULT_PRESETS.values() for link in preset["chain"]]
+PLUGINS = list(dict.fromkeys([*_first_of_bundle.values(), *[n for n in _preset_plugins if n in AVAILABLE]]))
+needs_vst = pytest.mark.skipif(not PLUGINS, reason="no VST plugin installed")
+INSTALLED = Path(__file__).parents[1] / "VSTs"
 
 
 def post(client, **body):
@@ -183,10 +190,10 @@ def test_stereo_is_downmixed():
 
 @needs_vst
 def test_discovered_parameters_are_valid_json_and_usable(client):
-    plugins = client.get("/api/v1/plugins").json
-    assert set(plugins) == set(PLUGINS)
-    for name, parameters in plugins.items():
-        assert client.get(f"/api/v1/plugins/{name}").json == parameters
+    listed = set(client.get("/api/v1/plugins").json)
+    assert set(PLUGINS) <= listed
+    for name in PLUGINS:
+        parameters = client.get(f"/api/v1/plugins/{name}").json
         assert parameters
         for spec in parameters:
             if "min" in spec:
@@ -334,7 +341,7 @@ def test_string_booleans_are_parsed():
 @needs_vst
 def test_silent_chain_is_reported(monkeypatch):
     class Muted:
-        parameters = pipeline.plugins._plugins[PLUGINS[0]].parameters
+        parameters = pipeline.plugins._plugin(PLUGINS[0]).parameters
 
         def __call__(self, audio, sr, reset):
             return audio * 0
@@ -450,20 +457,63 @@ def test_frequency_shifter_moves_every_frequency_by_the_same_amount():
     assert peaks == [207, 407], "harmonics should no longer be multiples of the pitch"
 
 
-lsp = pytest.mark.skipif(
-    not (Path(__file__).parents[1] / "VSTs" / "lsp-plugins.vst3").exists(), reason="LSP not installed"
-)
+def test_plugins_are_only_loaded_when_used():
+    host = PluginHost(INSTALLED, pipeline.config.get("plugin_defaults"))
+    assert host.loaded() == []
+    assert set(BUILTIN_EFFECTS) <= set(host.names())
+    host.parameters("Frequency Shifter")
+    assert host.loaded() == ["Frequency Shifter"]
 
 
-@pytest.mark.skipif("Deesser Stereo" not in PLUGINS, reason="LSP not installed where the backend looks")
-def test_only_the_listed_plugins_of_a_bundle_are_loaded():
-    listed = {"Parametric Equalizer x8 Stereo", "Deesser Stereo", "Compressor Stereo", "Limiter Stereo"}
-    assert listed <= set(PLUGINS)
-    assert "Parametric Equalizer x16 Stereo" not in PLUGINS
+@pytest.mark.skipif(not (INSTALLED / "lsp-plugins.vst3").exists(), reason="LSP not installed")
+def test_every_plugin_of_a_bundle_is_available_without_configuration():
+    host = PluginHost(INSTALLED / "lsp-plugins.vst3")
+    assert len(host.names()) > 100 and "Parametric Equalizer x16 Stereo" in host.names()
+    assert host.loaded() == []
+    assert any(spec["name"] == "gain_0_db" for spec in host.parameters("Parametric Equalizer x16 Stereo"))
+    assert host.loaded() == ["Parametric Equalizer x16 Stereo"]
 
 
-@lsp
-def test_unlisted_bundles_are_skipped_with_a_warning(caplog):
-    host = PluginHost(Path(__file__).parents[1] / "VSTs" / "lsp-plugins.vst3", bundle_plugins={})
+@pytest.mark.skipif(not (INSTALLED / "TAL-Vocoder-2.vst3").exists(), reason="TAL-Vocoder-2 not installed")
+def test_plugins_added_replaced_or_removed_while_running(tmp_path, client):
+    import os
+    import shutil
+
+    host = PluginHost(tmp_path)
     assert host.names() == list(BUILTIN_EFFECTS)
-    assert "bundle_plugins" in caplog.text
+
+    shutil.copytree(INSTALLED / "TAL-Vocoder-2.vst3", tmp_path / "TAL-Vocoder-2.vst3")
+    assert "TAL-Vocoder-2" in host.names()  # added
+    host.parameters("TAL-Vocoder-2")
+    assert "TAL-Vocoder-2" in host.loaded()
+
+    later = os.stat(tmp_path / "TAL-Vocoder-2.vst3").st_mtime + 10
+    os.utime(tmp_path / "TAL-Vocoder-2.vst3", (later, later))
+    assert "TAL-Vocoder-2" in host.names() and "TAL-Vocoder-2" not in host.loaded()  # replaced: reloaded when used
+    host.parameters("TAL-Vocoder-2")
+
+    shutil.rmtree(tmp_path / "TAL-Vocoder-2.vst3")
+    assert "TAL-Vocoder-2" not in host.names() and "TAL-Vocoder-2" not in host.loaded()  # removed
+    with pytest.raises(RequestError, match="Unknown plugin"):
+        host.parameters("TAL-Vocoder-2")
+
+
+def test_a_plugin_dropped_in_is_found_when_a_chain_asks_for_it(tmp_path):
+    host = PluginHost(tmp_path, pipeline.config.get("plugin_defaults"))
+    if not (INSTALLED / "TAL-Vocoder-2.vst3").exists():
+        pytest.skip("TAL-Vocoder-2 not installed")
+    import shutil
+
+    shutil.copytree(INSTALLED / "TAL-Vocoder-2.vst3", tmp_path / "TAL-Vocoder-2.vst3")
+    output, _ = host.process([{"plugin": "TAL-Vocoder-2"}], speech_like(44100), 44100)  # no scan asked before
+    assert rms(output) > 0
+
+
+@pytest.mark.skipif(not (INSTALLED / "lsp-plugins.vst3").exists(), reason="LSP not installed")
+def test_mono_plugins_are_supported():
+    host = PluginHost(INSTALLED / "lsp-plugins.vst3")
+    audio = speech_like(44100)
+    output, _ = host.process([{"plugin": "Compressor Mono"}], audio, 44100)
+    assert rms(output) > 0
+    with pytest.raises(RequestError, match="mono"):
+        host.process([{"plugin": "Compressor Mono", "carrier": {"frequency": 60}}], audio, 44100)

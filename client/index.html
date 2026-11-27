@@ -115,7 +115,7 @@ pre { margin: 0; padding: 10px; background: var(--well); border: 1px solid var(-
         <label for="backend"><h2>Backend URL</h2></label>
         <div class="add">
           <input id="backend" class="search" type="url" required placeholder="http://host:5001">
-          <button class="small">Connect</button>
+          <button class="small" title="Also lists the plugins added to the backend since">Connect</button>
         </div>
       </form>
       <p class="hint" id="backend-status" role="status"></p>
@@ -156,7 +156,8 @@ const state = {
   preset: null,
   chain: [], // ordered: [{plugin, parameters, open}]
 };
-let api = { engines: [], presets: {}, plugins: {} };
+// plugins: the names available on the backend, parameters: those of the plugins already asked for
+let api = { engines: [], presets: {}, plugins: [], parameters: {} };
 let takes = [];
 
 function h(tag, props = {}, ...children) {
@@ -365,8 +366,28 @@ function guidedParameters(schema, link) {
   });
 }
 
+// The backend loads a plugin when first asked for its parameters: only ask for those in the chain
+const fetchingParameters = new Set();
+async function fetchParameters(name) {
+  if (name in api.parameters || fetchingParameters.has(name)) return;
+  fetchingParameters.add(name);
+  try {
+    const response = await fetch(endpoint(`plugins/${encodeURIComponent(name)}`));
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || `The server answered ${response.status}`);
+    api.parameters[name] = body;
+  } catch (e) {
+    api.parameters[name] = [];
+    showError(`Can't load ${name}: ${e.message}`);
+  } finally {
+    fetchingParameters.delete(name);
+  }
+  render();
+}
+
 function pluginCard(link, index) {
-  const schema = api.plugins[link.plugin] || [];
+  const schema = api.parameters[link.plugin] || [];
+  if (!(link.plugin in api.parameters)) fetchParameters(link.plugin);
   const expert = state.level === "expert";
   const shown = expert ? schema : guidedParameters(schema, link);
   const fields = h("div", { className: "fields" });
@@ -410,7 +431,7 @@ function pluginCard(link, index) {
     h("div", { className: "body" },
       step,
       expert ? h("input", { className: "search", type: "search", placeholder: `Filter ${schema.length} parameters`, "aria-label": "Filter parameters", oninput: (e) => { filter = e.target.value.toLowerCase(); fill(); } }) : null,
-      fields,
+      link.plugin in api.parameters ? fields : h("p", { className: "hint" }, "Loading the plugin…"),
       expert ? null : h("div", { className: "more" }, h("button", {
         className: "small", textContent: `All ${schema.length} parameters`, title: "Switch to the Expert level",
         onclick: () => { link.open = true; setLevel("expert"); },
@@ -418,13 +439,13 @@ function pluginCard(link, index) {
 }
 
 function chainEditor() {
-  const names = Object.keys(api.plugins).filter((name) => !state.chain.some((link) => link.plugin === name));
+  const names = api.plugins.filter((name) => !state.chain.some((link) => link.plugin === name));
   const picker = h("select", { "aria-label": "Plugin to add" }, names.map((n) => h("option", {}, n)));
   return [
     h("h2", {}, "Plugin chain"),
     state.chain.map(pluginCard),
-    Object.keys(api.plugins).length === 0
-      ? h("p", { className: "hint" }, "No VST3 plugin found on the server, see the README.")
+    api.plugins.length === 0
+      ? h("p", { className: "hint" }, "No plugin found on the server, see the README.")
       : names.length ? h("div", { className: "add" }, picker,
           h("button", { className: "small", textContent: "Add", onclick: () => {
             state.chain.push({ plugin: picker.value, parameters: {}, open: true });
@@ -520,7 +541,7 @@ window.addEventListener("hashchange", () => {
 async function connect() {
   $("error").hidden = true;
   $("backend").value = backend;
-  api = { engines: [], presets: {}, plugins: {} };
+  api = { engines: [], presets: {}, plugins: [], parameters: {} };
   state.preset = null;
   state.chain = [];
   try {
@@ -530,10 +551,10 @@ async function connect() {
       return response.json();
     };
     const [engines, presets, plugins] = await Promise.all([get("engines"), get("presets"), get("plugins")]);
-    api = { engines: engines.engines, presets, plugins };
+    api = { engines: engines.engines, presets, plugins, parameters: {} };
     selectEngine(engines.default);
     if (presets.dry) usePreset("dry");
-    $("backend-status").textContent = `Connected. Engines: ${engines.engines.length}, plugins: ${Object.keys(plugins).length}.`;
+    $("backend-status").textContent = `Connected. Engines: ${engines.engines.length}, plugins: ${plugins.length}.`;
     if (!engines.engines.some((e) => e.available)) {
       showError("No synthesis engine is reachable from the backend. Start your VITS server, install espeak-ng, or configure another engine (see the README).");
     }

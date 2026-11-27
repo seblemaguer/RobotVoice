@@ -29,14 +29,14 @@ def list_engines() -> Response:
 
 @api.route("/plugins")
 def list_plugins() -> Response:
-    """The installed VST plugins, with their discovered parameters."""
-    return jsonify(pipeline.plugins.all_parameters())
+    """The names of the available plugins, from the plugin folder as it is now. They are loaded when first used."""
+    return jsonify(pipeline.plugins.names())
 
 
 @api.route("/plugins/<name>")
 def get_plugin(name: str) -> Response:
-    """The discovered parameters of one VST plugin."""
-    return jsonify(pipeline.plugins.parameters(name))
+    """The discovered parameters of one plugin, loading it if needed."""
+    return jsonify(pipeline.plugin_parameters(name))
 
 
 @api.route("/presets")

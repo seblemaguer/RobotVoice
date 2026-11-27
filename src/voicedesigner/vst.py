@@ -27,59 +27,68 @@ HIDDEN_PARAMETERS = re.compile(r"preset|program|reserved\d*(_.*)?|deleted_param|
 
 
 class PluginHost:
-    """Loads the VST3 plugins of a folder and the built-in effects, discovers their parameters and runs chains of them."""
+    """Lists the VST3 plugins of a folder and the built-in effects, loads them when first used, discovers their
+    parameters and runs chains of them. Plugins added to, removed from or replaced in the folder are taken into account
+    without restarting.
+    """
 
-    def __init__(
-        self,
-        plugins_path: Path,
-        plugin_defaults: dict[str, dict] | None = None,
-        bundle_plugins: dict[str, list[str]] | None = None,
-    ):
+    def __init__(self, plugins_path: Path, plugin_defaults: dict[str, dict] | None = None):
         self._logger = logging.getLogger(self.__class__.__name__)
+        self._path = plugins_path
+        self._defaults = plugin_defaults or {}
+        # name -> (bundle, name of the plugin in the bundle when it holds several), bundle None for the built-ins
+        self._catalog: dict[str, tuple[Path | None, str | None]] = {}
+        # bundle -> (modification time, names of its plugins): listing a bundle such as LSP takes a second
+        self._bundles: dict[Path, tuple[float, list[str]]] = {}
         self._plugins = {}
         self._initial_state = {}
         self._parameters = {}
+        self.scan()
 
-        paths = [plugins_path] if plugins_path.suffix == ".vst3" else sorted(plugins_path.glob("*.vst3"))
+    def scan(self):
+        """Update the list of the plugins from the folder, without loading them."""
+        paths = [self._path] if self._path.suffix == ".vst3" else sorted(self._path.glob("*.vst3"))
+        catalog = {}
         for path in paths:
+            # shortcut: a bundle replaced in place is noticed, one whose files are only edited inside is not
+            mtime = path.stat().st_mtime
+            if path not in self._bundles or self._bundles[path][0] != mtime:
+                try:
+                    names = VST3Plugin.get_plugin_names_for_file(str(path.resolve()))
+                except Exception as e:  # one broken plugin shouldn't take the service down
+                    self._logger.warning(f"Ignoring {path}, it can't be read: {e}")
+                    continue
+                if path in self._bundles:  # replaced: its plugins are loaded again from the new files
+                    for name in [name for name, (bundle, _) in self._catalog.items() if bundle == path]:
+                        self._unload(name)
+                self._bundles[path] = (mtime, names)
+            names = self._bundles[path][1]
+            for name in names:
+                catalog[path.stem if len(names) == 1 else name] = (path, None if len(names) == 1 else name)
+        catalog.update({name: (None, None) for name in BUILTIN_EFFECTS})
+
+        for name in set(self._catalog) - set(catalog):
+            self._unload(name)
+        for path in set(self._bundles) - set(paths):
+            del self._bundles[path]
+        self._catalog = catalog
+
+    def _unload(self, name: str):
+        for loaded in (self._plugins, self._initial_state, self._parameters):
+            loaded.pop(name, None)
+
+    def _load(self, name: str):
+        path, plugin_name = self._catalog[name]
+        if path is None:
+            plugin = BUILTIN_EFFECTS[name]()
+        else:
             try:
-                names = VST3Plugin.get_plugin_names_for_file(str(path.resolve()))
-            except Exception as e:  # one broken plugin shouldn't take the service down
-                self._logger.warning(f"Ignoring {path}, it can't be loaded: {e}")
-                continue
-            if len(names) == 1:
-                self._load(path, None, path.stem, plugin_defaults)
-                continue
-            # Bundles such as LSP hold hundreds of plugins taking a second each to load: only the ones asked for
-            wanted = (bundle_plugins or {}).get(path.stem)
-            if not wanted:
-                self._logger.warning(
-                    f"Ignoring {path}: it holds {len(names)} plugins, list those to load in bundle_plugins"
-                )
-            for name in wanted or []:
-                if name in names:
-                    self._load(path, name, name, plugin_defaults)
-                else:
-                    self._logger.warning(f"{path} has no plugin named {name!r}")
-
-        if not self._plugins:
-            self._logger.warning(f"No VST3 plugin found in {plugins_path}")
-        for name, effect in BUILTIN_EFFECTS.items():
-            self._add(name, effect(), plugin_defaults)
-
-    def _load(self, path: Path, plugin_name: str | None, name: str, plugin_defaults: dict[str, dict] | None):
-        try:
-            plugin = load_plugin(str(path.resolve()), plugin_name=plugin_name)
-        except Exception as e:  # one broken plugin shouldn't take the service down
-            self._logger.warning(f"Ignoring {name} from {path}, it can't be loaded: {e}")
-            return
-        if not plugin.is_effect:
-            self._logger.warning(f"Ignoring {name} from {path}, it is not an effect")
-            return
-        self._add(name, plugin, plugin_defaults)
-
-    def _add(self, name: str, plugin, plugin_defaults: dict[str, dict] | None):
-        for parameter, value in (plugin_defaults or {}).get(name, {}).items():
+                plugin = load_plugin(str(path.resolve()), plugin_name=plugin_name)
+            except Exception as e:
+                raise RequestError(f"The plugin {name} can't be loaded: {e}") from e
+            if not plugin.is_effect:
+                raise RequestError(f"The plugin {name} is an instrument, not an effect")
+        for parameter, value in self._defaults.get(name, {}).items():
             setattr(plugin, parameter, value)
         self._plugins[name] = plugin
         self._initial_state[name] = {parameter: p.raw_value for parameter, p in plugin.parameters.items()}
@@ -88,6 +97,7 @@ class PluginHost:
             for parameter in plugin.parameters
             if not HIDDEN_PARAMETERS.fullmatch(parameter)
         ]
+        self._logger.info(f"Loaded the plugin {name}")
 
     @staticmethod
     def _describe(plugin, name: str) -> dict:
@@ -109,18 +119,24 @@ class PluginHost:
 
     def _plugin(self, name: str):
         if name not in self._plugins:
-            raise RequestError(f"Unknown plugin {name!r}, expected one of {self.names()}")
+            if name not in self._catalog:
+                self.scan()  # it may just have been added
+            if name not in self._catalog:
+                raise RequestError(f"Unknown plugin {name!r}, see GET /api/v1/plugins")
+            self._load(name)
         return self._plugins[name]
 
     def names(self) -> list[str]:
+        """All the plugins available, loaded or not."""
+        self.scan()
+        return list(self._catalog)
+
+    def loaded(self) -> list[str]:
         return list(self._plugins)
 
     def parameters(self, name: str) -> list[dict]:
         self._plugin(name)
         return self._parameters[name]
-
-    def all_parameters(self) -> dict[str, list[dict]]:
-        return self._parameters
 
     def reset(self, name: str):
         plugin = self._plugin(name)
@@ -166,6 +182,20 @@ class PluginHost:
             self._number(carrier.get("amplitude", CARRIER_AMPLITUDE), "The amplitude of the carrier", 0.0, 1.0)
         return link
 
+    def _run(self, link: dict, inputs: npt.NDArray, sr: int) -> npt.NDArray:
+        plugin = self._plugin(link["plugin"])
+        # Reset so the tail of a sound doesn't leak in the next one.
+        # Plugins can only reset on the main thread of the process: don't serve this with threads.
+        try:
+            return plugin(inputs, sr, reset=True)
+        except ValueError as e:
+            if "channel" not in str(e):
+                raise
+        # A mono plugin (LSP's "... Mono"), which has no second input for a carrier
+        if link.get("carrier"):
+            raise RequestError(f"{link['plugin']} is mono: it can't take a carrier, which needs a second input")
+        return np.repeat(plugin(inputs[1:], sr, reset=True), 2, axis=0)
+
     def process(self, chain: list[dict], audio: npt.NDArray, sr: int) -> tuple[npt.NDArray, int]:
         """Run mono audio through the chain, settings only last for this call. Each step is
         {"plugin": name, "parameters": {...}, "mix": 0 to 1, "carrier": {"frequency": Hz, "amplitude": 0 to 1}},
@@ -199,9 +229,7 @@ class PluginHost:
                     np.sin(2 * np.pi * carrier["frequency"] * time)
                 )
                 inputs = np.stack((square, stereo[1])).astype(np.float32)
-            # Reset so the tail of a sound doesn't leak in the next one.
-            # Plugins can only reset on the main thread of the process: don't serve this with threads.
-            effected = self._plugins[link["plugin"]](inputs, sr, reset=True)
+            effected = self._run(link, inputs, sr)
             mix = link.get("mix", 1.0)
             stereo = (mix * effected + (1 - mix) * stereo).astype(np.float32)
 

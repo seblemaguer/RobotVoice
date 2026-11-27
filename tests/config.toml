@@ -16,9 +16,6 @@ type = "rest"
 url = "http://127.0.0.1:9/synth"
 headers = { Authorization = "Bearer ${VOICEDESIGNER_TEST_UNSET_KEY}" }
 
-[bundle_plugins]
-lsp-plugins = ["Parametric Equalizer x8 Stereo", "Deesser Stereo", "Compressor Stereo", "Limiter Stereo"]
-
 [plugin_defaults."TAL-Vocoder-2"]
 inputmode = 1.0
 

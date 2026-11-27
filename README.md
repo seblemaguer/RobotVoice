@@ -93,8 +93,8 @@ All under `/api/v1`. Errors are `{"error": ...}`: 400 for an invalid request, 50
 | Endpoint | |
 |---|---|
 | `POST /synthesize` | Takes a JSON body, answers a WAV |
-| `GET /plugins` | The installed plugins, with their discovered parameters |
-| `GET /plugins/<name>` | The parameters of one plugin |
+| `GET /plugins` | The names of the available plugins, from the plugin folder as it is now |
+| `GET /plugins/<name>` | The discovered parameters of one plugin, which is loaded if it wasn't |
 | `GET /engines` | Engines with availability, voices and parameters |
 | `GET /presets` | Named chains whose plugins are all installed |
 | `GET /` | This list |
@@ -121,9 +121,13 @@ steps (flanger first).
 
 ## Add a plugin
 
-Drop a `.vst3` in `VSTs/` (or `VOICEDESIGNER_VST_DIR`) and restart: it appears in the client and the API, with all its
-parameters, without configuration. A bundle holding several plugins, such as LSP's 198, is only loaded for the plugins
-listed in `bundle_plugins` in the configuration, as each takes about a second to load.
+Drop a `.vst3` in `VSTs/` (or `VOICEDESIGNER_VST_DIR`): it appears in the API at once, and in the client after pressing
+"Connect" again, with all its parameters and without configuration or restart. Removing a bundle removes its plugins,
+and replacing one reloads them.
+
+Plugins are only loaded when first used (by a chain, or when the client shows their parameters), as some take a second:
+every plugin of a bundle holding many, such as LSP's 198, is available without slowing the startup down. Mono plugins
+(LSP's "... Mono") are supported, without a carrier.
 
 Plugins whose parameters are generic slots, renamed by the effect chosen in them (Surge XT Effects, Airwindows
 Consolidated), can't be driven this way.
