@@ -22,5 +22,5 @@ RUN mkdir VSTs && cd VSTs \
     && rm Tal-Vocoder-2_64_linux-2.2.1.zip
 
 EXPOSE 5001
-# Sync workers and not threads: the VST plugins need the main thread of the process
-CMD [".venv/bin/gunicorn", "voicedesigner.server:app", "--worker-tmp-dir", "/dev/shm", "--workers", "2", "-b", ":5001", "-t", "600"]
+# gevent workers, not threads: the VST plugins need the main thread of the process, and live streams concurrency
+CMD [".venv/bin/gunicorn", "voicedesigner.server:app", "-k", "gevent", "--worker-tmp-dir", "/dev/shm", "--workers", "2", "-b", ":5001", "-t", "600"]

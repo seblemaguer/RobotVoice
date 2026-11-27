@@ -9,6 +9,7 @@ import numpy.typing as npt
 
 from voicedesigner.dsp import normalize, to_mono_float
 from voicedesigner.errors import RequestError
+from voicedesigner.live import LiveSession
 from voicedesigner.synthesizer import build_engines
 from voicedesigner.vst import PluginHost
 
@@ -35,6 +36,10 @@ _plugins_lock = threading.Lock()
 def plugin_parameters(name: str) -> list[dict]:
     with _plugins_lock:  # loads the plugin the first time
         return plugins.parameters(name)
+
+
+def live_session(sr: int) -> LiveSession:
+    return LiveSession(plugins, sr)
 
 
 def presets() -> dict[str, dict]:

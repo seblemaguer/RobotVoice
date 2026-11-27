@@ -1,9 +1,12 @@
 import io
+import json
 import os
 
+import numpy as np
 import soundfile as sf
 from flask import Blueprint, Flask, Response, jsonify, request, send_file
 from flask_cors import CORS
+from flask_sock import Sock
 from werkzeug.exceptions import HTTPException
 
 from voicedesigner import pipeline
@@ -63,7 +66,36 @@ app = Flask(__name__, static_folder=None)
 app.json.sort_keys = False  # engines and presets are listed by the priority set in the configuration
 app.register_blueprint(api)
 # The client is served from elsewhere, so browsers need this to let it call the API
-CORS(app, origins=os.environ.get("VOICEDESIGNER_CORS_ORIGINS", "*").split(","))
+ORIGINS = os.environ.get("VOICEDESIGNER_CORS_ORIGINS", "*").split(",")
+CORS(app, origins=ORIGINS)
+sock = Sock(app)
+
+
+@sock.route("/api/v1/stream")
+def stream(ws):
+    """Live processing, over a WebSocket. Send {"sample_rate": Hz, "chain": [...]} first, then mono float32 blocks:
+    each comes back processed. Send {"chain": [...]} again at any time: it applies from the next block. Errors come as
+    {"error": ...}, the stream going on with the previous chain."""
+    # Browsers don't apply CORS to WebSockets: check the origin here
+    if "*" not in ORIGINS and request.headers.get("Origin") not in ORIGINS:
+        ws.send(json.dumps({"error": "This origin is not allowed, see VOICEDESIGNER_CORS_ORIGINS"}))
+        return
+    session = None
+    while (message := ws.receive()) is not None:
+        try:
+            if isinstance(message, str):
+                config = json.loads(message)
+                if not isinstance(config, dict):
+                    raise RequestError("A configuration must be a JSON object")
+                if session is None:
+                    session = pipeline.live_session(int(config.get("sample_rate", 0)))
+                session.configure(config.get("chain", []))
+            elif session is None:
+                raise RequestError('Send {"sample_rate": Hz, "chain": [...]} before the audio')
+            else:
+                ws.send(session.process(np.frombuffer(message, dtype="<f4")).tobytes())
+        except (RequestError, ValueError) as e:  # JSONDecodeError and bad buffers are ValueErrors
+            ws.send(json.dumps({"error": str(e)}))
 
 
 @app.errorhandler(RequestError)

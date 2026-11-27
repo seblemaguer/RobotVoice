@@ -17,7 +17,10 @@ classifiers = []
 dependencies = [
   "flask",
   "flask-cors",
+  "flask-sock>=0.7.0",
+  "gevent>=26.9.0",
   "gunicorn",
+  "packaging",  # imported by gunicorn's gevent worker, without being among its dependencies
   "numpy",
   "pedalboard",
   "requests",

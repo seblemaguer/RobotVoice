@@ -517,3 +517,136 @@ def test_mono_plugins_are_supported():
     assert rms(output) > 0
     with pytest.raises(RequestError, match="mono"):
         host.process([{"plugin": "Compressor Mono", "carrier": {"frequency": 60}}], audio, 44100)
+
+
+# --- live processing ---
+
+
+def stream_blocks(session, audio, size=1024):
+    return np.concatenate([session.process(audio[i : i + size]) for i in range(0, len(audio), size)])
+
+
+def dominant_frequency(audio, sr):
+    spectrum = np.abs(np.fft.rfft(audio))
+    return np.fft.rfftfreq(len(audio), 1 / sr)[np.argmax(spectrum)]
+
+
+def test_live_session_applies_a_new_chain_from_the_next_block():
+    sr = 48000
+    tone = (0.3 * np.sin(2 * np.pi * 440 * np.arange(sr) / sr)).astype(np.float32)
+    session = pipeline.live_session(sr)
+    session.configure([{"plugin": "Frequency Shifter", "parameters": {"shift": 0.0}}])
+    before = stream_blocks(session, tone)
+    session.configure([{"plugin": "Frequency Shifter", "parameters": {"shift": 100.0}}])
+    after = stream_blocks(session, tone)
+    assert abs(dominant_frequency(before[sr // 4 :], sr) - 440) < 2
+    assert abs(dominant_frequency(after[sr // 4 :], sr) - 540) < 2
+
+
+def test_live_session_keeps_the_previous_chain_when_a_new_one_is_invalid():
+    session = pipeline.live_session(48000)
+    good = [{"plugin": "Frequency Shifter", "parameters": {"shift": 50.0}}]
+    session.configure(good)
+    for bad in ([{"plugin": "nope"}], [{"plugin": "Frequency Shifter", "parameters": {"shift": 9999}}], "chain"):
+        with pytest.raises(RequestError):
+            session.configure(bad)
+    assert session._chain is good
+    assert session._plugins["Frequency Shifter"].shift == 50.0
+
+
+@pytest.mark.parametrize("sr", [8000, 22050, 400000])
+def test_live_session_needs_a_processing_rate(sr):
+    with pytest.raises(RequestError, match="sample rate"):
+        pipeline.live_session(sr)
+
+
+def test_live_blocks_are_bounded():
+    session = pipeline.live_session(48000)
+    with pytest.raises(RequestError):
+        session.process(np.zeros(48001, dtype=np.float32))
+
+
+def test_live_mix_waits_for_the_latency_of_the_plugin():
+    # The streamed shifter is late by its latency: with no shift, mixing it with an aligned dry signal is the input,
+    # only delayed; a dry signal not delayed would comb-filter it instead
+    sr = 48000
+    noise = (0.1 * np.random.default_rng(1).standard_normal(sr)).astype(np.float32)
+    session = pipeline.live_session(sr)
+    session.configure([{"plugin": "Frequency Shifter", "mix": 0.5, "parameters": {"shift": 0.0}}])
+    output = stream_blocks(session, noise)
+    latency = pipeline.plugins.instantiate("Frequency Shifter").reported_latency_samples
+    assert np.allclose(output[sr // 2 :], noise[sr // 2 - latency : sr - latency], atol=2e-3)
+
+
+def test_streamed_flanger_is_the_flanger_of_the_whole_sound():
+    sr = 48000
+    audio = speech_like(sr)
+    chain = [{"plugin": "RobotVoice Flanger", "parameters": {"delay": 20.0, "depth": 20.0, "frequency": 2.5}}]
+    session = pipeline.live_session(sr)
+    session.configure(chain)
+    streamed = stream_blocks(session, audio, 777)
+    flanger = pipeline.plugins.instantiate("RobotVoice Flanger")
+    pipeline.plugins.configure(flanger, "RobotVoice Flanger", chain[0]["parameters"])
+    whole = flanger(np.stack((audio, audio)), sr, reset=True).mean(axis=0)
+    assert np.allclose(streamed, np.clip(whole, -1, 1), atol=1e-6)
+
+
+@pytest.mark.skipif("Auburn Sounds Graillon 3" not in PLUGINS, reason="Graillon not installed")
+def test_live_pitch_shift_with_a_vst():
+    sr = 48000
+    tone = (0.3 * np.sin(2 * np.pi * 220 * np.arange(2 * sr) / sr)).astype(np.float32)
+    session = pipeline.live_session(sr)
+    session.configure(
+        [{"plugin": "Auburn Sounds Graillon 3", "parameters": {"correction": False, "pitch_shift_st": -5}}]
+    )
+    output = stream_blocks(session, tone)
+    assert abs(dominant_frequency(output[sr:], sr) - 220 * 2 ** (-5 / 12)) < 3
+
+
+@pytest.fixture
+def live_server():
+    """The app served on a free port, for WebSocket clients (built-in effects only: VSTs need the main thread)."""
+    import threading
+
+    from werkzeug.serving import make_server
+
+    from voicedesigner.server import app
+
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"ws://127.0.0.1:{server.server_port}/api/v1/stream"
+    server.shutdown()
+
+
+def test_websocket_stream(live_server):
+    import json as json_lib
+
+    from simple_websocket import Client
+
+    sr = 48000
+    tone = (0.3 * np.sin(2 * np.pi * 440 * np.arange(sr // 2) / sr)).astype(np.float32)
+    ws = Client.connect(live_server)
+    try:
+        ws.send(tone[:1024].tobytes())
+        assert "before the audio" in json_lib.loads(ws.receive(timeout=5))["error"]
+
+        ws.send(
+            json_lib.dumps(
+                {"sample_rate": sr, "chain": [{"plugin": "Frequency Shifter", "parameters": {"shift": 100}}]}
+            )
+        )
+        blocks = []
+        for i in range(0, len(tone), 1024):
+            ws.send(tone[i : i + 1024].tobytes())
+            blocks.append(np.frombuffer(ws.receive(timeout=5), dtype="<f4"))
+        assert [len(b) for b in blocks] == [len(tone[i : i + 1024]) for i in range(0, len(tone), 1024)]
+        assert abs(dominant_frequency(np.concatenate(blocks)[sr // 8 :], sr) - 540) < 3
+
+        ws.send(json_lib.dumps({"chain": [{"plugin": "nope"}]}))
+        assert "Unknown plugin" in json_lib.loads(ws.receive(timeout=5))["error"]
+        ws.send(b"abc")  # not a whole number of float32
+        assert json_lib.loads(ws.receive(timeout=5))["error"]
+        ws.send(tone[:1024].tobytes())  # still going, with the previous chain
+        assert len(np.frombuffer(ws.receive(timeout=5), dtype="<f4")) == 1024
+    finally:
+        ws.close()

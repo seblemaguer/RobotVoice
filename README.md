@@ -19,10 +19,11 @@ Python 3.12 is selected by `.python-version`.
 
 ```sh
 uv sync --extra dev
-uv run gunicorn voicedesigner.server:app --worker-tmp-dir /dev/shm --workers 2 -b 0.0.0.0:5001 -t 600
+uv run gunicorn voicedesigner.server:app -k gevent --worker-tmp-dir /dev/shm --workers 2 -b 0.0.0.0:5001 -t 600
 ```
 
-Keep gunicorn's default sync workers (no `--threads`): VST plugins only work on the main thread of a process.
+Use gevent workers (`-k gevent`), never `--threads`: VST plugins only work on the main thread of a process, and gevent
+keeps everything on it while serving live streams concurrently. Each worker loads its own plugins.
 Run the tests with `uv run pytest`.
 
 **The API has no authentication.** Listening on `0.0.0.0` lets anyone who can reach the port use it, including the
@@ -36,6 +37,61 @@ seen from the browser: in `client/config.js` for all users, or in the "Backend U
 
 On the backend, set `VOICEDESIGNER_CORS_ORIGINS` to the address of the client, such as `http://client-host:8080`.
 A client served over HTTPS can only call a backend served over HTTPS.
+
+### Backend on a machine only reachable through ssh
+
+Start the backend there (`-b 127.0.0.1:5001` is enough, as it is only reached through the tunnel), then on this machine:
+
+```sh
+scripts/tunnel.sh SERVER
+```
+
+`SERVER` is what you give to ssh (a host, `user@host`, or a `Host` of `~/.ssh/config`). The script forwards the backend
+to `localhost:5001`, serves the client on http://localhost:8080 and stops both with Ctrl+C. `BACKEND_PORT`,
+`LOCAL_PORT` and `CLIENT_PORT` change the ports.
+
+## Live processing
+
+The client's **Play live** sends its input to the backend as it plays, and plays it back processed, block by block
+(about 20 ms each). Changing a preset or a parameter while it plays applies from the next block, without interrupting
+the sound. The input can be:
+
+- **Text**: synthesized first, unprocessed, then streamed;
+- **Microphone**: needs the client served from `localhost` or over HTTPS, and headphones (speakers would feed back);
+- **Audio file**: WAV, FLAC, OGG or MP3, as the browser decodes them.
+
+When it stops, what was heard becomes a take, to replay or save. **Generate** still renders a whole text at once:
+normalised, with the full reverb tails. Live, the level isn't normalised (it can't be, the sound isn't known in
+advance), and latency adds up: the network, about 0.1 s of buffering, and the latency of the plugins (Graillon and Lens
+report 20-60 ms).
+
+Live streams are WebSockets on `/api/v1/stream`: send `{"sample_rate": Hz, "chain": [...]}`, then mono 32-bit float
+blocks, each answered by the processed block; send `{"chain": [...]}` again at any time. Each stream has its own plugin
+instances.
+
+### Things to know
+
+- **Server:** gunicorn must run with gevent workers (`-k gevent`), never with `--threads`: VST plugins only work on the
+  main thread of a process. Each worker loads its own plugins.
+- **Level:** the live output isn't normalised as Generate's is, since the sound isn't known in advance: set the volume
+  on your side.
+- **Latency** adds up: the network, about 0.1 s of buffering in the client, and the latency of the plugins (Graillon
+  about 22 ms, Lens about 54 ms at 48 kHz). The dry part of a step with a `mix` is delayed by the plugin's latency, so
+  that they stay aligned.
+- **What applies live:** the chain (presets, plugins, their parameters, `mix`, carriers). The engine, the voice and
+  their parameters don't: a text is synthesised once, when it starts playing.
+- **Errors:** an invalid change is refused and the stream goes on with the previous chain; the client shows the error.
+- **Microphone:** browsers only allow it on pages served from `localhost` or over HTTPS (`scripts/tunnel.sh` serves the
+  client on `localhost`). Use headphones: speakers would feed the processed voice back into the microphone.
+- **Tails:** after a text or a file, the stream goes on for 3 s, for reverb and delay tails; longer tails are cut.
+- **Built-in effects live:** the flanger gives the same result as on the whole sound. The frequency shifter uses a filter
+  when streaming: it delays the sound by 256 samples, and is accurate above about 100 Hz.
+- **Security:** like the rest of the API, the stream has no authentication. Keep the backend on a trusted network or
+  behind the SSH tunnel. When `VOICEDESIGNER_CORS_ORIGINS` is set, the stream also refuses other origins (browsers
+  don't apply CORS to WebSockets, so the backend checks it).
+- **Tunnel:** `scripts/tunnel.sh` asks for any ssh password or passphrase before going to the background. If the backend
+  restricts `VOICEDESIGNER_CORS_ORIGINS`, it must allow the client's address (`http://localhost:8080` by default).
+- **After updating the client,** browsers may keep the old page in cache: reload it without the cache (Ctrl+Shift+R).
 
 ## With Docker
 
@@ -98,6 +154,7 @@ All under `/api/v1`. Errors are `{"error": ...}`: 400 for an invalid request, 50
 | `GET /engines` | Engines with availability, voices and parameters |
 | `GET /presets` | Named chains whose plugins are all installed |
 | `GET /` | This list |
+| `/stream` (WebSocket) | Live processing, see [Live processing](#live-processing) |
 
 ```sh
 curl -X POST http://host:5001/api/v1/synthesize -H 'Content-Type: application/json' \

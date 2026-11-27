@@ -42,6 +42,9 @@ textarea { width: 100%; min-height: 110px; resize: vertical; padding: 10px; font
 .actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
 .primary { background: var(--accent); color: var(--on-accent); border: 0; border-radius: 5px; padding: 8px 18px; font-weight: 600; cursor: pointer; }
 .primary:disabled { opacity: .55; cursor: progress; }
+.secondary { background: none; color: var(--accent); border: 1px solid var(--accent); border-radius: 5px; padding: 7px 16px; font-weight: 600; cursor: pointer; }
+.secondary[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+#source-file input { max-width: 100%; }
 .hint { color: var(--muted); font-size: 12.5px; }
 .error { margin: 12px 0 0; padding: 8px 10px; border: 1px solid var(--bad); border-radius: 5px; color: var(--bad); overflow-wrap: anywhere; }
 
@@ -94,12 +97,25 @@ pre { margin: 0; padding: 10px; background: var(--well); border: 1px solid var(-
 <body>
 <main>
   <div class="column">
-    <section class="panel" aria-label="Text">
-      <label for="text"><h2>Text</h2></label>
-      <textarea id="text" maxlength="5000">The quick brown fox jumps over the lazy dog.</textarea>
+    <section class="panel" aria-label="Input">
+      <div class="level-bar">
+        <span id="sources-label">Input</span>
+        <div class="levels" role="radiogroup" aria-labelledby="sources-label" id="sources"></div>
+      </div>
+      <div id="source-text">
+        <label for="text"><h2>Text</h2></label>
+        <textarea id="text" maxlength="5000">The quick brown fox jumps over the lazy dog.</textarea>
+      </div>
+      <div id="source-file" hidden>
+        <label for="file"><h2>Audio file</h2></label>
+        <input id="file" type="file" accept="audio/*,.wav,.flac,.ogg,.mp3">
+      </div>
+      <p class="hint" id="source-microphone" hidden>Use headphones: the processed microphone is played back live, and
+        speakers would feed it back into the microphone.</p>
       <div class="actions">
-        <button class="primary" id="go">Generate</button>
-        <span class="hint">Ctrl+Enter</span>
+        <button class="primary" id="go" title="Render the whole sound, then play it (Ctrl+Enter)">Generate</button>
+        <button class="secondary" id="live" title="Process the input live: changes to the settings apply while it plays">Play live</button>
+        <span class="hint" id="live-status"></span>
       </div>
       <div class="error" id="error" role="alert" hidden></div>
     </section>
@@ -213,29 +229,29 @@ function showError(message) {
 
 // --- output ---
 
-function addTake(blob, body) {
+function addTake(blob, body, prefix = "", play = true) {
   const take = {
     url: URL.createObjectURL(blob),
     blob,
-    name: api.presets[state.preset]?.label || chainNames() || "Unprocessed",
+    name: prefix + (api.presets[state.preset]?.label || chainNames() || "Unprocessed"),
     engine: currentEngine()?.label || "",
     snapshot: structuredClone({ ...state, level: undefined }),
     text: body.text,
   };
   takes.unshift(take);
   takes.splice(MAX_TAKES).forEach((old) => URL.revokeObjectURL(old.url));
-  openTake(take);
+  openTake(take, play);
 }
 
 let peaks = null;
-async function openTake(take) {
+async function openTake(take, play = true) {
   const player = $("player");
   player.src = take.url;
   player.hidden = false;
   $("empty").hidden = true;
   takes.forEach((t) => { t.current = t === take; });
   renderTakes();
-  player.play().catch(() => {}); // browsers may refuse autoplay, the controls are there
+  if (play) player.play().catch(() => {}); // browsers may refuse autoplay, the controls are there
 
   const decoded = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await take.blob.arrayBuffer());
   const data = decoded.getChannelData(0);
@@ -485,6 +501,7 @@ const VIEWS = {
 };
 
 function syncRequest() {
+  sendLiveChain();
   const pre = $("curl");
   if (!pre) return;
   const body = JSON.stringify(payload(), null, 2).replaceAll("'", "'\\''");
@@ -510,6 +527,178 @@ function selectEngine(name) {
   state.params = defaults(engine?.parameters || []);
 }
 
+// --- live: the input goes to the backend and comes back processed, block by block ---
+// Settings changed while it plays are sent at once, and apply from the next block (about 20 ms of sound).
+
+const SOURCES = [["text", "Text"], ["microphone", "Microphone"], ["file", "Audio file"]];
+const LIVE_TAIL_SECONDS = 3; // kept after the end of a text or a file, for reverb and delay tails
+let source = "text";
+let live = null;
+
+// Capture sends the input in blocks to the page, playback plays the blocks coming back after a small buffer
+const WORKLET = `
+class Capture extends AudioWorkletProcessor {
+  constructor() { super(); this.block = new Float32Array(1024); this.filled = 0; this.silence = new Float32Array(128); }
+  process(inputs) {
+    const channels = inputs[0];
+    const length = channels.length ? channels[0].length : this.silence.length;
+    for (let i = 0; i < length; i++) {
+      let sum = 0;
+      for (const channel of channels) sum += channel[i];
+      this.block[this.filled++] = channels.length ? sum / channels.length : 0;
+      if (this.filled === this.block.length) { this.port.postMessage(this.block.slice()); this.filled = 0; }
+    }
+    return true;
+  }
+}
+class Playback extends AudioWorkletProcessor {
+  constructor() {
+    super(); this.queue = []; this.offset = 0; this.queued = 0; this.playing = false;
+    this.port.onmessage = (e) => { this.queue.push(e.data); this.queued += e.data.length; };
+  }
+  process(inputs, outputs) {
+    const out = outputs[0][0];
+    if (!this.playing && this.queued >= sampleRate * 0.1) this.playing = true;
+    for (let i = 0; i < out.length; i++) {
+      if (!this.playing || !this.queue.length) { out[i] = 0; continue; }
+      out[i] = this.queue[0][this.offset++];
+      this.queued--;
+      if (this.offset === this.queue[0].length) { this.queue.shift(); this.offset = 0; }
+    }
+    if (!this.queue.length) this.playing = false; // ran out: buffer again
+    for (let c = 1; c < outputs[0].length; c++) outputs[0][c].set(out);
+    return true;
+  }
+}
+registerProcessor("capture", Capture);
+registerProcessor("playback", Playback);
+`;
+
+function setSource(id) {
+  source = id;
+  $("sources").querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.source === id)));
+  for (const [other] of SOURCES) $(`source-${other}`).hidden = other !== id;
+  $("go").hidden = id !== "text";
+}
+
+const liveChain = () => payload().chain || [];
+
+let liveTimer;
+function sendLiveChain() {
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => {
+    if (live?.ws.readyState === WebSocket.OPEN) live.ws.send(JSON.stringify({ chain: liveChain() }));
+  }, 30);
+}
+
+async function liveInput(context) {
+  if (source === "microphone") {
+    if (!navigator.mediaDevices) throw new Error("The microphone needs the page to be served from localhost or over HTTPS");
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    return { node: context.createMediaStreamSource(stream), label: "Microphone", stop: () => stream.getTracks().forEach((t) => t.stop()) };
+  }
+  let data, label;
+  if (source === "file") {
+    const file = $("file").files[0];
+    if (!file) throw new Error("Choose an audio file first");
+    [data, label] = [await file.arrayBuffer(), file.name];
+  } else {
+    // The voice as the engine produces it: the chain is applied live
+    const response = await fetch(endpoint("synthesize"), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload(), chain: [] }),
+    });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `The server answered ${response.status}`);
+    [data, label] = [await response.arrayBuffer(), $("text").value];
+  }
+  const node = context.createBufferSource();
+  node.buffer = await context.decodeAudioData(data);
+  node.onended = () => setTimeout(() => live?.input === input && stopLive(), LIVE_TAIL_SECONDS * 1000);
+  const input = { node, label, start: () => node.start(), stop: () => node.stop() };
+  return input;
+}
+
+async function startLive() {
+  $("error").hidden = true;
+  $("live").disabled = true;
+  const context = new AudioContext({ latencyHint: "interactive" });
+  try {
+    if (context.sampleRate < 44100) throw new Error(`The audio output runs at ${context.sampleRate} Hz, at least 44100 Hz is needed`);
+    await context.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" })));
+    const input = await liveInput(context);
+    const ws = new WebSocket(endpoint("stream").replace(/^http/, "ws"));
+    ws.binaryType = "arraybuffer";
+    await new Promise((resolve, reject) => {
+      ws.onopen = resolve;
+      ws.onerror = () => reject(new Error(`Can't open a live stream to ${backend}`));
+    });
+    const capture = new AudioWorkletNode(context, "capture", { numberOfOutputs: 0 });
+    const playback = new AudioWorkletNode(context, "playback", { outputChannelCount: [2] });
+    live = { context, ws, input, recorded: [] };
+    ws.send(JSON.stringify({ sample_rate: context.sampleRate, chain: liveChain() }));
+    ws.onmessage = (e) => {
+      if (typeof e.data === "string") return showError(JSON.parse(e.data).error);
+      const block = new Float32Array(e.data);
+      live?.recorded.push(block);
+      playback.port.postMessage(block);
+    };
+    ws.onclose = () => live?.ws === ws && stopLive();
+    capture.port.onmessage = (e) => ws.readyState === WebSocket.OPEN && ws.send(e.data.buffer);
+    input.node.connect(capture);
+    playback.connect(context.destination);
+    input.start?.();
+    $("live-status").textContent = `Live: ${input.label.slice(0, 40)} · ${context.sampleRate / 1000} kHz`;
+  } catch (e) {
+    live?.ws.close();
+    live = null;
+    context.close();
+    showError(e.message);
+  }
+  updateLiveButton();
+}
+
+function stopLive() {
+  if (!live) return;
+  const { context, ws, input, recorded } = live;
+  live = null;
+  input.stop?.();
+  ws.close();
+  context.close();
+  // What was heard becomes a take, to replay or save
+  if (recorded.length) addTake(wavBlob(recorded, context.sampleRate), { text: input.label }, "Live · ", false);
+  $("live-status").textContent = "";
+  updateLiveButton();
+}
+
+function updateLiveButton() {
+  $("live").disabled = false;
+  $("live").textContent = live ? "Stop" : "Play live";
+  $("live").setAttribute("aria-pressed", String(!!live));
+  $("sources").querySelectorAll("button").forEach((b) => { b.disabled = !!live; });
+}
+
+function wavBlob(blocks, rate) {
+  const length = blocks.reduce((total, block) => total + block.length, 0);
+  const view = new DataView(new ArrayBuffer(44 + 2 * length));
+  const text = (offset, value) => [...value].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
+  text(0, "RIFF");
+  view.setUint32(4, 36 + 2 * length, true);
+  text(8, "WAVEfmt ");
+  [[16, 16, 4], [20, 1, 2], [22, 1, 2], [24, rate, 4], [28, 2 * rate, 4], [32, 2, 2], [34, 16, 2]].forEach(([offset, value, size]) =>
+    size === 4 ? view.setUint32(offset, value, true) : view.setUint16(offset, value, true));
+  text(36, "data");
+  view.setUint32(40, 2 * length, true);
+  let offset = 44;
+  for (const block of blocks) {
+    for (const value of block) {
+      view.setInt16(offset, Math.max(-1, Math.min(1, value)) * 32767, true);
+      offset += 2;
+    }
+  }
+  return new Blob([view], { type: "audio/wav" });
+}
+
 // --- start ---
 
 $("levels").append(...LEVELS.map(([id, label], i) => {
@@ -520,11 +709,19 @@ $("levels").append(...LEVELS.map(([id, label], i) => {
 }));
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!$("go").disabled) generate(); return; }
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!$("go").disabled && source === "text") generate(); return; }
   if (e.ctrlKey || e.metaKey || e.altKey || /^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName)) return;
   if (LEVELS[+e.key - 1]) setLevel(LEVELS[+e.key - 1][0]);
 });
 $("go").onclick = generate;
+$("live").onclick = () => (live ? stopLive() : startLive());
+$("sources").append(...SOURCES.map(([id, label]) => {
+  const button = h("button", { onclick: () => setSource(id) }, label);
+  button.dataset.source = id;
+  button.setAttribute("role", "radio");
+  return button;
+}));
+setSource("text");
 $("text").oninput = syncRequest;
 $("player").ontimeupdate = drawWave;
 $("player").onseeked = drawWave;

@@ -77,7 +77,16 @@ class PluginHost:
         for loaded in (self._plugins, self._initial_state, self._parameters):
             loaded.pop(name, None)
 
-    def _load(self, name: str):
+    def instantiate(self, name: str):
+        """A new instance of a plugin, with its configured defaults: live streams each have their own."""
+        self._plugin(name)  # checks the name, and records the initial state and the parameters
+        return self._new(name)
+
+    def initial_state(self, name: str) -> dict[str, float]:
+        self._plugin(name)
+        return self._initial_state[name]
+
+    def _new(self, name: str):
         path, plugin_name = self._catalog[name]
         if path is None:
             plugin = BUILTIN_EFFECTS[name]()
@@ -90,6 +99,10 @@ class PluginHost:
                 raise RequestError(f"The plugin {name} is an instrument, not an effect")
         for parameter, value in self._defaults.get(name, {}).items():
             setattr(plugin, parameter, value)
+        return plugin
+
+    def _load(self, name: str):
+        plugin = self._new(name)
         self._plugins[name] = plugin
         self._initial_state[name] = {parameter: p.raw_value for parameter, p in plugin.parameters.items()}
         self._parameters[name] = [
@@ -145,7 +158,10 @@ class PluginHost:
                 plugin.parameters[parameter].raw_value = raw_value
 
     def _configure(self, name: str, values: dict):
-        plugin = self._plugin(name)
+        self.configure(self._plugin(name), name, values)
+
+    @staticmethod
+    def configure(plugin, name: str, values: dict):
         if not isinstance(values, dict):
             raise RequestError(f"The parameters of {name} must be an object")
         for parameter, value in values.items():
@@ -182,19 +198,38 @@ class PluginHost:
             self._number(carrier.get("amplitude", CARRIER_AMPLITUDE), "The amplitude of the carrier", 0.0, 1.0)
         return link
 
-    def _run(self, link: dict, inputs: npt.NDArray, sr: int) -> npt.NDArray:
-        plugin = self._plugin(link["plugin"])
-        # Reset so the tail of a sound doesn't leak in the next one.
-        # Plugins can only reset on the main thread of the process: don't serve this with threads.
+    @staticmethod
+    def run(plugin, link: dict, inputs: npt.NDArray, sr: int, reset: bool) -> npt.NDArray:
+        """Plugins can only reset on the main thread of the process: don't serve this with threads."""
         try:
-            return plugin(inputs, sr, reset=True)
+            return plugin(inputs, sr, reset=reset)
         except ValueError as e:
             if "channel" not in str(e):
                 raise
         # A mono plugin (LSP's "... Mono"), which has no second input for a carrier
         if link.get("carrier"):
             raise RequestError(f"{link['plugin']} is mono: it can't take a carrier, which needs a second input")
-        return np.repeat(plugin(inputs[1:], sr, reset=True), 2, axis=0)
+        return np.repeat(plugin(inputs[1:], sr, reset=reset), 2, axis=0)
+
+    @staticmethod
+    def with_carrier(link: dict, stereo: npt.NDArray, start: int, sr: int) -> npt.NDArray:
+        """The input of a step: the carrier, if any, replaces the left channel. start: index of the first sample."""
+        carrier = link.get("carrier")
+        if not carrier:
+            return stereo
+        time = (start + np.arange(stereo.shape[1])) / sr
+        square = carrier.get("amplitude", CARRIER_AMPLITUDE) * np.sign(np.sin(2 * np.pi * carrier["frequency"] * time))
+        return np.stack((square, stereo[1])).astype(np.float32)
+
+    def check_chain(self, chain) -> list[str]:
+        """The names of the plugins of a valid chain, raises RequestError otherwise."""
+        if not isinstance(chain, list):
+            raise RequestError('The chain must be a list of {"plugin": name, "parameters": {...}}')
+        names = [self._check_link(link)["plugin"] for link in chain]
+        # shortcut: a plugin instance holds one set of settings, load instances per chain to allow repeats
+        if len(set(names)) != len(names):
+            raise RequestError("A plugin can only appear once in a chain")
+        return names
 
     def process(self, chain: list[dict], audio: npt.NDArray, sr: int) -> tuple[npt.NDArray, int]:
         """Run mono audio through the chain, settings only last for this call. Each step is
@@ -202,13 +237,7 @@ class PluginHost:
         with only "plugin" required. The carrier, a square wave, replaces the left input of the plugin (a vocoder's
         carrier input), and mix blends the output of the step with its input.
         """
-        if not isinstance(chain, list):
-            raise RequestError('The chain must be a list of {"plugin": name, "parameters": {...}}')
-        names = [self._check_link(link)["plugin"] for link in chain]
-        # shortcut: a plugin instance holds one set of settings, load instances per chain to allow repeats
-        if len(set(names)) != len(names):
-            raise RequestError("A plugin can only appear once in a chain")
-
+        names = self.check_chain(chain)
         for link in chain:
             self.reset(link["plugin"])
             self._configure(link["plugin"], link.get("parameters", {}))
@@ -222,14 +251,8 @@ class PluginHost:
         # Stereo as not all the plugins accept mono
         stereo = np.stack((padded, padded))
         for link in chain:
-            inputs = stereo
-            if carrier := link.get("carrier"):
-                time = np.arange(stereo.shape[1]) / sr
-                square = carrier.get("amplitude", CARRIER_AMPLITUDE) * np.sign(
-                    np.sin(2 * np.pi * carrier["frequency"] * time)
-                )
-                inputs = np.stack((square, stereo[1])).astype(np.float32)
-            effected = self._run(link, inputs, sr)
+            # Reset so the tail of a sound doesn't leak in the next one
+            effected = self.run(self._plugin(link["plugin"]), link, self.with_carrier(link, stereo, 0, sr), sr, True)
             mix = link.get("mix", 1.0)
             stereo = (mix * effected + (1 - mix) * stereo).astype(np.float32)
 
