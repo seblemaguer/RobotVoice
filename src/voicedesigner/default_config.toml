@@ -1,0 +1,154 @@
+# Copy this file and point VOICEDESIGNER_CONFIG to the copy to change engines and presets.
+#
+# Engines are listed by priority: the first available one is the default.
+# ${VAR} reads the environment (an engine is skipped if VAR is not set), ${VAR:-x} falls back on x.
+
+[engines.vits]
+label = "VITS (VCTK)"
+type = "rest"
+url = "${VITS_URL:-http://localhost:5000/synth}"
+body = { text = "{text}" }
+
+[engines.espeak]
+label = "eSpeak NG"
+type = "espeak"
+voices = ["en-us", "en-gb", "en-gb-scotland", "fr-fr", "de", "es", "fi"]
+parameters = [
+  { name = "rate", label = "Words per minute", min = 80, max = 300, step = 5, default = 150 },
+  { name = "pitch", label = "Pitch", min = 0, max = 99, step = 1, default = 50 },
+]
+
+# Adding a REST engine needs no code. {text}, {voice} and the declared parameters are available
+# in `url` and `body`. With method = "GET", `body` is sent as the query string.
+#
+# [engines.openai]
+# label = "OpenAI"
+# type = "rest"
+# url = "https://api.openai.com/v1/audio/speech"
+# headers = { Authorization = "Bearer ${OPENAI_API_KEY}" }
+# body = { model = "tts-1", input = "{text}", voice = "{voice}", speed = "{speed}", response_format = "wav" }
+# voices = ["alloy", "echo", "fable", "nova", "onyx", "shimmer"]
+# parameters = [{ name = "speed", label = "Speed", min = 0.25, max = 4, step = 0.05, default = 1 }]
+#
+# [engines.coqui]
+# label = "Coqui TTS server"
+# type = "rest"
+# method = "GET"
+# url = "http://localhost:5002/api/tts"
+# body = { text = "{text}", speaker_id = "{voice}" }
+#
+# An engine which doesn't speak HTTP is a Synthesizer subclass, from any importable module:
+#
+# [engines.xtts]
+# label = "XTTS"
+# type = "my_package.my_module:MyXTTS"  # the other keys are given to its constructor
+
+# Initial settings of VST plugins. Without notes to play, the vocoder needs to take its carrier from the audio.
+[plugin_defaults."TAL-Vocoder-2"]
+inputmode = 1.0
+
+# Presets are named chains: the plugins are applied in order, with only the parameters to change. A step can also set
+# `mix` (0 to 1, the share of its output against its input) and a `carrier` square wave for its left input.
+# The parameter names come from GET /plugins. A preset is hidden if one of its plugins is not installed.
+
+[presets.dry]
+label = "Unprocessed"
+description = "The output of the engine"
+chain = []
+
+[presets.compressed]
+label = "Compressed"
+description = "Even level for speech"
+chain = [{ plugin = "Auburn Sounds Lens", parameters = { comp_thr_db = -30.0, comp_ratio = 3.0, makeup_db = 6.0 } }]
+
+[presets.room]
+label = "Small room"
+description = "Short, discreet reverb"
+chain = [{ plugin = "Auburn Sounds Selene", parameters = { dry_db = 0.0, reverb_db = -14.0, size = 50.0, decay = 40.0 } }]
+
+[presets.hall]
+label = "Large hall"
+description = "Long, open reverb"
+chain = [{ plugin = "Auburn Sounds Selene", parameters = { dry_db = 0.0, reverb_db = -8.0, size = 220.0, decay = 400.0 } }]
+
+[presets.tuned]
+label = "Pitch corrected"
+description = "Pitch correction at the default settings"
+chain = [{ plugin = "Auburn Sounds Graillon 3" }]
+
+[presets.sub_octave]
+label = "Sub octave"
+description = "Doubled one octave below"
+chain = [{ plugin = "Auburn Sounds Graillon 3", parameters = { 1st_sub_oct_mix_db = -3.0 } }]
+
+[presets.vocoder]
+label = "Vocoder"
+description = "Channel vocoder"
+chain = [{ plugin = "TAL-Vocoder-2" }]
+
+[presets.compressed_room]
+label = "Compressed, small room"
+description = "Compression into a short reverb"
+chain = [
+  { plugin = "Auburn Sounds Lens", parameters = { comp_thr_db = -30.0, comp_ratio = 3.0, makeup_db = 6.0 } },
+  { plugin = "Auburn Sounds Selene", parameters = { dry_db = 0.0, reverb_db = -14.0, size = 50.0, decay = 40.0 } },
+]
+
+
+# The flanger types of RobotVoice, mixed at the strongest level its flanger slider allowed (0.78). RobotVoice computed
+# its LFO at 44.1 kHz on 22.05 kHz speech, so it ran at half the frequency it was given: the frequencies here are halved,
+# for the same sound.
+
+[presets.robotvoice_flanger_1]
+label = "RobotVoice flanger 1"
+description = "Delay 1 ms, depth 10 ms, LFO 2.5 Hz"
+chain = [{ plugin = "RobotVoice Flanger", mix = 0.78, parameters = { delay = 1.0, depth = 10.0, frequency = 2.5 } }]
+
+[presets.robotvoice_flanger_2]
+label = "RobotVoice flanger 2"
+description = "Delay 0 ms, depth 50 ms, LFO 0 Hz"
+chain = [{ plugin = "RobotVoice Flanger", mix = 0.78, parameters = { delay = 0.0, depth = 50.0, frequency = 0.0 } }]
+
+[presets.robotvoice_flanger_3]
+label = "RobotVoice flanger 3"
+description = "Delay 20 ms, depth 20 ms, LFO 2.5 Hz"
+chain = [{ plugin = "RobotVoice Flanger", mix = 0.78, parameters = { delay = 20.0, depth = 20.0, frequency = 2.5 } }]
+
+[presets.robotvoice_flanger_4]
+label = "RobotVoice flanger 4"
+description = "Delay 1 ms, depth 10 ms, LFO 12.5 Hz"
+chain = [{ plugin = "RobotVoice Flanger", mix = 0.78, parameters = { delay = 1.0, depth = 10.0, frequency = 12.5 } }]
+
+[presets.robotvoice_flanger_5]
+label = "RobotVoice flanger 5"
+description = "Delay 10 ms, depth 0 ms, LFO 0 Hz"
+chain = [{ plugin = "RobotVoice Flanger", mix = 0.78, parameters = { delay = 10.0, depth = 0.0, frequency = 0.0 } }]
+
+# The vocoder types of RobotVoice (https://github.com/polvanrijn/RobotVoice): the TAL vocoder with the settings of
+# RobotVoice, on a square carrier. They only differ by the frequency of the carrier. The mix is the strongest the
+# vocoder slider of RobotVoice allowed.
+
+[presets.robotvoice_vocoder_1]
+label = "RobotVoice vocoder 1"
+description = "TAL vocoder on a 10 Hz carrier"
+chain = [{ plugin = "TAL-Vocoder-2", mix = 0.35, carrier = { frequency = 10.0 }, parameters = { harmonics = 1.0, esserintensity = 0.0, chorus = 0.0, enveloperelease = 0.0, vocoderband00 = 0.0, vocoderband01 = 0.0, vocoderband02 = 0.0, vocoderband03 = 0.0, vocoderband04 = 0.0, vocoderband05 = 0.0, vocoderband06 = 0.0, vocoderband07 = 0.0, vocoderband08 = 0.0, vocoderband09 = 0.0, vocoderband10 = 0.0 } }]
+
+[presets.robotvoice_vocoder_2]
+label = "RobotVoice vocoder 2"
+description = "TAL vocoder on a 30 Hz carrier"
+chain = [{ plugin = "TAL-Vocoder-2", mix = 0.35, carrier = { frequency = 30.0 }, parameters = { harmonics = 1.0, esserintensity = 0.0, chorus = 0.0, enveloperelease = 0.0, vocoderband00 = 0.0, vocoderband01 = 0.0, vocoderband02 = 0.0, vocoderband03 = 0.0, vocoderband04 = 0.0, vocoderband05 = 0.0, vocoderband06 = 0.0, vocoderband07 = 0.0, vocoderband08 = 0.0, vocoderband09 = 0.0, vocoderband10 = 0.0 } }]
+
+[presets.robotvoice_vocoder_3]
+label = "RobotVoice vocoder 3"
+description = "TAL vocoder on a 60 Hz carrier"
+chain = [{ plugin = "TAL-Vocoder-2", mix = 0.35, carrier = { frequency = 60.0 }, parameters = { harmonics = 1.0, esserintensity = 0.0, chorus = 0.0, enveloperelease = 0.0, vocoderband00 = 0.0, vocoderband01 = 0.0, vocoderband02 = 0.0, vocoderband03 = 0.0, vocoderband04 = 0.0, vocoderband05 = 0.0, vocoderband06 = 0.0, vocoderband07 = 0.0, vocoderband08 = 0.0, vocoderband09 = 0.0, vocoderband10 = 0.0 } }]
+
+[presets.robotvoice_vocoder_4]
+label = "RobotVoice vocoder 4"
+description = "TAL vocoder on a 90 Hz carrier"
+chain = [{ plugin = "TAL-Vocoder-2", mix = 0.35, carrier = { frequency = 90.0 }, parameters = { harmonics = 1.0, esserintensity = 0.0, chorus = 0.0, enveloperelease = 0.0, vocoderband00 = 0.0, vocoderband01 = 0.0, vocoderband02 = 0.0, vocoderband03 = 0.0, vocoderband04 = 0.0, vocoderband05 = 0.0, vocoderband06 = 0.0, vocoderband07 = 0.0, vocoderband08 = 0.0, vocoderband09 = 0.0, vocoderband10 = 0.0 } }]
+
+[presets.robotvoice_vocoder_5]
+label = "RobotVoice vocoder 5"
+description = "TAL vocoder on a 120 Hz carrier"
+chain = [{ plugin = "TAL-Vocoder-2", mix = 0.35, carrier = { frequency = 120.0 }, parameters = { harmonics = 1.0, esserintensity = 0.0, chorus = 0.0, enveloperelease = 0.0, vocoderband00 = 0.0, vocoderband01 = 0.0, vocoderband02 = 0.0, vocoderband03 = 0.0, vocoderband04 = 0.0, vocoderband05 = 0.0, vocoderband06 = 0.0, vocoderband07 = 0.0, vocoderband08 = 0.0, vocoderband09 = 0.0, vocoderband10 = 0.0 } }]

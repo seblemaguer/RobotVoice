@@ -8,3 +8,6 @@ __pycache__/
 vits
 monotonic_align
 VSTs
+.venv/
+.pytest_cache/
+test.wav

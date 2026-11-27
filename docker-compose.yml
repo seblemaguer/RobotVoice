@@ -1,6 +1,19 @@
 services:
-  web:
+  backend:
     build: .
-    command: gunicorn server:app --worker-tmp-dir /dev/shm --workers=6 -b :5000 -t 600 --max-requests 30
     ports:
-      - "5000:5000"
+      - "5001:5001"
+    environment:
+      # A VITS server running on the host, see the README
+      VITS_URL: ${VITS_URL:-http://host.docker.internal:5000/synth}
+      VOICEDESIGNER_CORS_ORIGINS: ${VOICEDESIGNER_CORS_ORIGINS:-*}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # Only static files: it can run on any other machine, from any web server
+  client:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./client:/usr/share/nginx/html:ro

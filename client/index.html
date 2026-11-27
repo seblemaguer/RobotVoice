@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoiceDesigner</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f3f4f6; --panel: #fff; --well: #f7f8fa; --line: #d8dbe0;
+  --text: #1c2026; --muted: #5c636e; --accent: #2457a6; --on-accent: #fff; --wave: #a3a9b3; --bad: #b42318;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14161a; --panel: #1c1f24; --well: #16181c; --line: #343941;
+    --text: #e6e8eb; --muted: #9aa1ab; --accent: #7fa8e8; --on-accent: #10192b; --wave: #646b75; --bad: #f4806f;
+  }
+}
+* { box-sizing: border-box; }
+html { scrollbar-gutter: stable; } /* switching levels changes the height, the layout shouldn't jump */
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+button, select, textarea, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+main { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 16px; max-width: 1240px; margin: auto; padding: 16px; align-items: start; }
+@media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } }
+.column { display: grid; gap: 16px; min-width: 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 16px; min-width: 0; }
+h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
+.panel h2:not(:first-child) { margin-top: 22px; }
+
+.level-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-bottom: 14px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+.level-bar > span { font-weight: 600; font-size: 13px; }
+.levels { display: flex; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.levels button { border: 0; border-left: 1px solid var(--line); background: none; padding: 5px 14px; cursor: pointer; color: var(--muted); }
+.levels button:first-child { border-left: 0; }
+.levels button[aria-checked="true"] { background: var(--accent); color: var(--on-accent); }
+
+textarea { width: 100%; min-height: 110px; resize: vertical; padding: 10px; font-size: 15px; background: var(--well); border: 1px solid var(--line); border-radius: 5px; }
+.actions { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+.primary { background: var(--accent); color: var(--on-accent); border: 0; border-radius: 5px; padding: 8px 18px; font-weight: 600; cursor: pointer; }
+.primary:disabled { opacity: .55; cursor: progress; }
+.hint { color: var(--muted); font-size: 12.5px; }
+.error { margin: 12px 0 0; padding: 8px 10px; border: 1px solid var(--bad); border-radius: 5px; color: var(--bad); overflow-wrap: anywhere; }
+
+.scope { position: relative; height: 90px; background: var(--well); border: 1px solid var(--line); border-radius: 5px; overflow: hidden; }
+.scope canvas { width: 100%; height: 100%; display: block; cursor: pointer; }
+.scope span { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; pointer-events: none; }
+audio { width: 100%; margin-top: 10px; height: 36px; }
+.takes { list-style: none; margin: 0; padding: 0; }
+.takes li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.takes .name { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.takes li.current .name { font-weight: 600; }
+.take-actions { display: flex; gap: 6px; }
+.small { background: none; border: 1px solid var(--line); border-radius: 4px; padding: 2px 8px; font-size: 12.5px; cursor: pointer; text-decoration: none; color: inherit; }
+.small:hover:not(:disabled) { border-color: var(--muted); }
+.small:disabled { opacity: .4; cursor: default; }
+
+.presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.preset { text-align: left; padding: 8px 10px; background: var(--well); border: 1px solid var(--line); border-radius: 5px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.preset strong { font-weight: 600; }
+.preset small { color: var(--muted); font-size: 12px; line-height: 1.3; }
+.preset[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.summary { margin: 12px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+
+.fields { display: grid; gap: 12px 20px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+.control { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; font-size: 13px; min-width: 0; }
+.control span { overflow-wrap: anywhere; }
+.control output { font: 12px var(--mono); color: var(--muted); }
+.control input[type=range], .control select { grid-column: 1 / -1; width: 100%; min-width: 0; }
+.control input[type=range] { accent-color: var(--accent); margin: 2px 0; }
+.control.check { display: flex; align-items: center; gap: 8px; }
+.control.check input { accent-color: var(--accent); }
+select { padding: 5px 7px; background: var(--well); border: 1px solid var(--line); border-radius: 5px; max-width: 100%; }
+
+details { border: 1px solid var(--line); border-radius: 5px; margin-bottom: 8px; }
+summary { display: flex; align-items: center; gap: 6px; padding: 7px 10px; cursor: pointer; flex-wrap: wrap; }
+summary strong { flex: 1 1 120px; font-weight: 600; overflow-wrap: anywhere; }
+summary .position { font: 12px var(--mono); color: var(--muted); }
+details .body { padding: 6px 10px 12px; }
+.step { padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.more { margin-top: 10px; }
+.add { display: flex; gap: 8px; }
+.add select { flex: 1; min-width: 0; }
+.add input { flex: 1; min-width: 0; margin: 0; }
+.search { width: 100%; padding: 5px 7px; margin-bottom: 10px; background: var(--well); border: 1px solid var(--line); border-radius: 5px; }
+pre { margin: 0; padding: 10px; background: var(--well); border: 1px solid var(--line); border-radius: 5px; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 22px 0 10px; }
+.row h2 { margin: 0 !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="column">
+    <section class="panel" aria-label="Text">
+      <label for="text"><h2>Text</h2></label>
+      <textarea id="text" maxlength="5000">The quick brown fox jumps over the lazy dog.</textarea>
+      <div class="actions">
+        <button class="primary" id="go">Generate</button>
+        <span class="hint">Ctrl+Enter</span>
+      </div>
+      <div class="error" id="error" role="alert" hidden></div>
+    </section>
+    <section class="panel" aria-label="Output">
+      <h2>Output</h2>
+      <div class="scope"><canvas id="wave" aria-label="Waveform, click to seek"></canvas><span id="empty">No output yet</span></div>
+      <audio id="player" controls hidden></audio>
+      <h2 id="takes-title" hidden>Takes</h2>
+      <ul class="takes" id="takes"></ul>
+    </section>
+    <section class="panel" aria-label="Backend">
+      <form id="backend-form">
+        <label for="backend"><h2>Backend URL</h2></label>
+        <div class="add">
+          <input id="backend" class="search" type="url" required placeholder="http://host:5001">
+          <button class="small">Connect</button>
+        </div>
+      </form>
+      <p class="hint" id="backend-status" role="status"></p>
+    </section>
+  </div>
+  <section class="panel" aria-label="Settings">
+    <div class="level-bar">
+      <span id="levels-label">Control level</span>
+      <div class="levels" role="radiogroup" aria-labelledby="levels-label" id="levels"></div>
+    </div>
+    <div id="controls"></div>
+  </section>
+</main>
+
+<script src="config.js"></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+function storedBackend() {
+  try { return localStorage.getItem("backend"); } catch { return null; }
+}
+let backend = storedBackend() || window.VOICEDESIGNER_BACKEND || "http://localhost:5001";
+const endpoint = (path) => `${backend.replace(/\/+$/, "")}/api/v1/${path}`;
+
+const LEVELS = [
+  ["simple", "Simple"],
+  ["guided", "Guided"],
+  ["expert", "Expert"],
+];
+const MAX_TAKES = 8;
+const GUIDED_NUMERIC_PARAMETERS = 8;
+
+// One state for all the levels: a level only decides how much of it is shown, so switching never loses anything.
+const state = {
+  level: LEVELS.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : "simple",
+  engine: null, voice: null, params: {},
+  preset: null,
+  chain: [], // ordered: [{plugin, parameters, open}]
+};
+let api = { engines: [], presets: {}, plugins: {} };
+let takes = [];
+
+function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key.startsWith("on") || key in el) el[key] = value;
+    else el.setAttribute(key, value);
+  }
+  el.append(...children.flat().filter((c) => c != null));
+  return el;
+}
+
+const defaults = (schema) => Object.fromEntries(schema.map((p) => [p.name, p.default]));
+const currentEngine = () => api.engines.find((e) => e.name === state.engine);
+const chainNames = () => state.chain.map((link) => link.plugin).join(" → ");
+
+// --- the request, the same for all the levels ---
+
+function payload() {
+  const body = { text: $("text").value };
+  if (state.engine) body.engine = state.engine;
+  if (state.voice) body.voice = state.voice;
+  if (Object.keys(state.params).length) body.params = state.params;
+  if (state.chain.length) body.chain = state.chain.map(({ open, ...link }) => link);
+  return body;
+}
+
+async function generate() {
+  const body = payload();
+  const go = $("go");
+  go.disabled = true;
+  go.textContent = "Generating…";
+  $("error").hidden = true;
+  try {
+    const response = await fetch(endpoint("synthesize"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (!response.ok) {
+      const detail = await response.json().catch(() => ({}));
+      throw new Error(detail.error || `The server answered ${response.status}`);
+    }
+    addTake(await response.blob(), body);
+  } catch (e) {
+    showError(e instanceof TypeError ? `Can't reach the backend at ${backend}` : e.message);
+  } finally {
+    go.disabled = false;
+    go.textContent = "Generate";
+  }
+}
+
+function showError(message) {
+  $("error").textContent = message;
+  $("error").hidden = false;
+}
+
+// --- output ---
+
+function addTake(blob, body) {
+  const take = {
+    url: URL.createObjectURL(blob),
+    blob,
+    name: api.presets[state.preset]?.label || chainNames() || "Unprocessed",
+    engine: currentEngine()?.label || "",
+    snapshot: structuredClone({ ...state, level: undefined }),
+    text: body.text,
+  };
+  takes.unshift(take);
+  takes.splice(MAX_TAKES).forEach((old) => URL.revokeObjectURL(old.url));
+  openTake(take);
+}
+
+let peaks = null;
+async function openTake(take) {
+  const player = $("player");
+  player.src = take.url;
+  player.hidden = false;
+  $("empty").hidden = true;
+  takes.forEach((t) => { t.current = t === take; });
+  renderTakes();
+  player.play().catch(() => {}); // browsers may refuse autoplay, the controls are there
+
+  const decoded = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(await take.blob.arrayBuffer());
+  const data = decoded.getChannelData(0);
+  const bins = 600;
+  const size = Math.max(1, Math.floor(data.length / bins));
+  peaks = Array.from({ length: bins }, (_, i) => {
+    let peak = 0;
+    for (let j = i * size; j < Math.min((i + 1) * size, data.length); j += 8) peak = Math.max(peak, Math.abs(data[j]));
+    return peak;
+  });
+  take.duration = decoded.duration;
+  renderTakes();
+  drawWave();
+}
+
+function drawWave() {
+  const canvas = $("wave");
+  const ratio = window.devicePixelRatio || 1;
+  const { width, height } = canvas.getBoundingClientRect();
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const g = canvas.getContext("2d");
+  g.scale(ratio, ratio);
+  if (!peaks) return;
+  const style = getComputedStyle(document.documentElement);
+  const player = $("player");
+  const progress = player.duration ? player.currentTime / player.duration : 0;
+  const bars = Math.floor(width / 3);
+  for (let x = 0; x < bars; x++) {
+    const bar = Math.max(1, (peaks[Math.floor((x / bars) * peaks.length)] || 0) * (height - 12));
+    g.fillStyle = style.getPropertyValue((x / bars) < progress ? "--accent" : "--wave");
+    g.fillRect(x * 3, (height - bar) / 2, 2, bar);
+  }
+}
+
+function renderTakes() {
+  $("takes-title").hidden = !takes.length;
+  $("takes").replaceChildren(...takes.map((take, i) =>
+    h("li", { className: take.current ? "current" : "" },
+      h("span", { className: "name", title: take.text }, `${takes.length - i}. ${take.name}`,
+        h("span", { className: "hint" }, ` · ${take.engine}${take.duration ? ` · ${take.duration.toFixed(1)} s` : ""}`)),
+      h("span", { className: "take-actions" },
+        h("button", { className: "small", onclick: () => openTake(take), textContent: "Play" }),
+        h("button", { className: "small", title: "Restore the settings of this take", textContent: "Restore", onclick: () => {
+          Object.assign(state, structuredClone(take.snapshot), { level: state.level });
+          $("text").value = take.text;
+          render();
+        } }),
+        h("a", { className: "small", href: take.url, download: `voice-${takes.length - i}.wav`, textContent: "Save" })),
+    )));
+}
+
+// --- one control for any parameter, drawn from what the server discovered ---
+
+function control(spec, value, onChange) {
+  if (spec.type === "bool") {
+    return h("label", { className: "control check" },
+      h("input", { type: "checkbox", checked: !!value, onchange: (e) => onChange(e.target.checked) }),
+      h("span", {}, spec.label));
+  }
+  if (spec.choices) {
+    return h("label", { className: "control" }, h("span", {}, spec.label),
+      h("select", { onchange: (e) => onChange(spec.choices[e.target.selectedIndex]) },
+        spec.choices.map((choice) => h("option", { selected: choice === value }, String(choice)))));
+  }
+  const digits = spec.step >= 1 ? 0 : spec.step >= 0.1 ? 1 : spec.step >= 0.01 ? 2 : 3;
+  const show = (v) => (+v).toFixed(digits);
+  const output = h("output", {}, show(value));
+  const set = (v) => { output.textContent = show(v); onChange(v); };
+  const input = h("input", {
+    type: "range", min: spec.min, max: spec.max, step: spec.step, value,
+    title: "Double-click to reset",
+    oninput: (e) => set(+e.target.value),
+    ondblclick: (e) => { e.target.value = spec.default; set(spec.default); },
+  });
+  input.setAttribute("aria-label", spec.label);
+  return h("label", { className: "control" }, h("span", {}, spec.label), output, input);
+}
+
+// --- settings ---
+
+function usePreset(name) {
+  state.preset = name;
+  state.chain = (api.presets[name].chain || []).map((link) => ({ parameters: {}, ...structuredClone(link), open: false }));
+}
+
+function markCustom() {
+  state.preset = null;
+  document.querySelectorAll(".preset").forEach((c) => c.setAttribute("aria-pressed", "false"));
+  syncRequest();
+}
+
+function presetCards() {
+  return h("div", { className: "presets" }, Object.values(api.presets).map((preset) =>
+    h("button", {
+      className: "preset",
+      "aria-pressed": String(state.preset === preset.name),
+      onclick: () => { usePreset(preset.name); render(); },
+    },
+      h("strong", {}, preset.label),
+      preset.description ? h("small", {}, preset.description) : null)));
+}
+
+function engineFields() {
+  const engine = currentEngine();
+  const fields = [
+    h("label", { className: "control" }, h("span", {}, "Engine"),
+      h("select", { onchange: (e) => { selectEngine(e.target.value); render(); } },
+        api.engines.map((e) => h("option", { value: e.name, selected: e.name === state.engine, textContent: e.label + (e.available ? "" : " (offline)") })))),
+  ];
+  if (engine?.voices.length) {
+    fields.push(h("label", { className: "control" }, h("span", {}, "Voice"),
+      h("select", { onchange: (e) => { state.voice = e.target.value; syncRequest(); } },
+        engine.voices.map((v) => h("option", { selected: v === state.voice }, v)))));
+  }
+  for (const spec of engine?.parameters || []) {
+    fields.push(control(spec, state.params[spec.name], (v) => { state.params[spec.name] = v; syncRequest(); }));
+  }
+  return h("div", { className: "fields" }, fields);
+}
+
+// Discovery doesn't say which parameters matter: guided shows the choices and the first numeric ones
+function guidedParameters(schema, link) {
+  let numeric = 0;
+  return schema.filter((spec) => {
+    if (spec.name in link.parameters || spec.choices) return true;
+    return spec.type !== "bool" && ++numeric <= GUIDED_NUMERIC_PARAMETERS;
+  });
+}
+
+function pluginCard(link, index) {
+  const schema = api.plugins[link.plugin] || [];
+  const expert = state.level === "expert";
+  const shown = expert ? schema : guidedParameters(schema, link);
+  const fields = h("div", { className: "fields" });
+  let filter = "";
+  const fill = () => fields.replaceChildren(...shown
+    .filter((spec) => `${spec.name} ${spec.label}`.toLowerCase().includes(filter))
+    .map((spec) => control(spec, link.parameters[spec.name] ?? spec.default, (v) => {
+      link.parameters[spec.name] = v;
+      markCustom();
+    })));
+  fill();
+
+  // What the host does around the plugin, the same for every plugin
+  const edit = (change) => { change(); markCustom(); };
+  const step = h("div", { className: "fields step" },
+    control({ label: "Mix (share of the output)", min: 0, max: 1, step: 0.01, default: 1 }, link.mix ?? 1, (v) => edit(() => { link.mix = v; })),
+    control({ type: "bool", label: "Square carrier on the left input" }, !!link.carrier, (on) => {
+      edit(() => { if (on) link.carrier = { frequency: 60 }; else delete link.carrier; });
+      render();
+    }),
+    link.carrier ? control({ label: "Carrier frequency [Hz]", min: 1, max: 1000, step: 1, default: 60 }, link.carrier.frequency, (v) => edit(() => { link.carrier.frequency = v; })) : null,
+    link.carrier ? control({ label: "Carrier amplitude", min: 0, max: 1, step: 0.01, default: 0.2 }, link.carrier.amplitude ?? 0.2, (v) => edit(() => { link.carrier.amplitude = v; })) : null,
+  );
+
+  const action = (label, title, onclick, disabled = false) => h("button", {
+    className: "small", textContent: label, title, disabled,
+    onclick: (e) => { e.preventDefault(); onclick(); markCustom(); render(); },
+  });
+  const move = (delta) => {
+    state.chain.splice(index, 1);
+    state.chain.splice(index + delta, 0, link);
+  };
+  return h("details", { open: link.open, ontoggle: (e) => { link.open = e.target.open; } },
+    h("summary", {},
+      h("span", { className: "position" }, String(index + 1)),
+      h("strong", {}, link.plugin),
+      action("↑", "Move earlier", () => move(-1), index === 0),
+      action("↓", "Move later", () => move(1), index === state.chain.length - 1),
+      action("Reset", "Back to the initial parameters", () => { link.parameters = {}; delete link.mix; delete link.carrier; }),
+      action("Remove", "Remove from the chain", () => { state.chain.splice(index, 1); })),
+    h("div", { className: "body" },
+      step,
+      expert ? h("input", { className: "search", type: "search", placeholder: `Filter ${schema.length} parameters`, "aria-label": "Filter parameters", oninput: (e) => { filter = e.target.value.toLowerCase(); fill(); } }) : null,
+      fields,
+      expert ? null : h("div", { className: "more" }, h("button", {
+        className: "small", textContent: `All ${schema.length} parameters`, title: "Switch to the Expert level",
+        onclick: () => { link.open = true; setLevel("expert"); },
+      }))));
+}
+
+function chainEditor() {
+  const names = Object.keys(api.plugins).filter((name) => !state.chain.some((link) => link.plugin === name));
+  const picker = h("select", { "aria-label": "Plugin to add" }, names.map((n) => h("option", {}, n)));
+  return [
+    h("h2", {}, "Plugin chain"),
+    state.chain.map(pluginCard),
+    Object.keys(api.plugins).length === 0
+      ? h("p", { className: "hint" }, "No VST3 plugin found on the server, see the README.")
+      : names.length ? h("div", { className: "add" }, picker,
+          h("button", { className: "small", textContent: "Add", onclick: () => {
+            state.chain.push({ plugin: picker.value, parameters: {}, open: true });
+            markCustom();
+            render();
+          } })) : null,
+  ];
+}
+
+const VIEWS = {
+  simple: () => [
+    h("h2", {}, "Preset"),
+    presetCards(),
+    h("p", { className: "summary" }, state.chain.length ? `Chain: ${chainNames()}` : "No plugin applied."),
+  ],
+  guided: () => [
+    h("h2", {}, "Voice"),
+    engineFields(),
+    h("h2", {}, "Preset"),
+    presetCards(),
+    chainEditor(),
+  ],
+  expert: () => {
+    const copy = h("button", { className: "small", textContent: "Copy", onclick: async () => {
+      await navigator.clipboard.writeText($("curl").textContent);
+      copy.textContent = "Copied";
+      setTimeout(() => { copy.textContent = "Copy"; }, 1200);
+    } });
+    return [
+      h("h2", {}, "Voice"),
+      engineFields(),
+      chainEditor(),
+      h("div", { className: "row" }, h("h2", {}, "Request"), copy),
+      h("pre", { id: "curl", tabIndex: 0 }),
+    ];
+  },
+};
+
+function syncRequest() {
+  const pre = $("curl");
+  if (!pre) return;
+  const body = JSON.stringify(payload(), null, 2).replaceAll("'", "'\\''");
+  pre.textContent = `curl -X POST ${endpoint("synthesize")} \\\n  -H 'Content-Type: application/json' \\\n  -o voice.wav \\\n  -d '${body}'`;
+}
+
+function render() {
+  $("levels").querySelectorAll("button").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.level === state.level)));
+  $("controls").replaceChildren(...VIEWS[state.level]().flat(2).filter(Boolean));
+  syncRequest();
+}
+
+function setLevel(level) {
+  state.level = level;
+  history.replaceState(null, "", `#${level}`);
+  render();
+}
+
+function selectEngine(name) {
+  state.engine = name;
+  const engine = currentEngine();
+  state.voice = engine?.voices[0] ?? null;
+  state.params = defaults(engine?.parameters || []);
+}
+
+// --- start ---
+
+$("levels").append(...LEVELS.map(([id, label], i) => {
+  const button = h("button", { title: `Key ${i + 1}`, onclick: () => setLevel(id) }, label);
+  button.dataset.level = id;
+  button.setAttribute("role", "radio");
+  return button;
+}));
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!$("go").disabled) generate(); return; }
+  if (e.ctrlKey || e.metaKey || e.altKey || /^(TEXTAREA|INPUT|SELECT)$/.test(e.target.tagName)) return;
+  if (LEVELS[+e.key - 1]) setLevel(LEVELS[+e.key - 1][0]);
+});
+$("go").onclick = generate;
+$("text").oninput = syncRequest;
+$("player").ontimeupdate = drawWave;
+$("player").onseeked = drawWave;
+$("wave").onclick = (e) => {
+  const player = $("player");
+  if (player.duration) player.currentTime = (e.offsetX / e.target.clientWidth) * player.duration;
+};
+window.addEventListener("resize", drawWave);
+window.addEventListener("hashchange", () => {
+  const level = location.hash.slice(1);
+  if (VIEWS[level]) { state.level = level; render(); }
+});
+
+async function connect() {
+  $("error").hidden = true;
+  $("backend").value = backend;
+  api = { engines: [], presets: {}, plugins: {} };
+  state.preset = null;
+  state.chain = [];
+  try {
+    const get = async (path) => {
+      const response = await fetch(endpoint(path));
+      if (!response.ok) throw new Error(`${path} answered ${response.status}`);
+      return response.json();
+    };
+    const [engines, presets, plugins] = await Promise.all([get("engines"), get("presets"), get("plugins")]);
+    api = { engines: engines.engines, presets, plugins };
+    selectEngine(engines.default);
+    if (presets.dry) usePreset("dry");
+    $("backend-status").textContent = `Connected. Engines: ${engines.engines.length}, plugins: ${Object.keys(plugins).length}.`;
+    if (!engines.engines.some((e) => e.available)) {
+      showError("No synthesis engine is reachable from the backend. Start your VITS server, install espeak-ng, or configure another engine (see the README).");
+    }
+  } catch (e) {
+    selectEngine(null);
+    $("backend-status").textContent = "Not connected.";
+    showError(`Can't reach the backend at ${backend}: ${e.message}`);
+  }
+  render();
+  drawWave();
+}
+
+$("backend-form").onsubmit = (e) => {
+  e.preventDefault();
+  backend = $("backend").value;
+  try { localStorage.setItem("backend", backend); } catch {} // only a convenience
+  connect();
+};
+connect();
+</script>
+</body>
+</html>

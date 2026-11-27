@@ -5,25 +5,23 @@ requires = [
 ]
 
 [project]
-name = "refactored-robotvoice"
+name = "voicedesigner"
 version = "0.0.1"
-description='Refactored version of the RobotVoice to be more python/command friendly'
-readme = {file="README.md", content-type = "text/markdown"}
+description = "Speech synthesis followed by a chain of VST3 plugins, through a web client and an HTTP API"
+readme = {file = "README.md", content-type = "text/markdown"}
 authors = [
-  {name="Pol van Rijn"}
+  {name = "Pol van Rijn"}
 ]
-requires-python = ">=3.10"
-classifiers = [
-]
+requires-python = ">=3.11,<3.14"
+classifiers = []
 dependencies = [
   "flask",
+  "flask-cors",
   "gunicorn",
-  "librosa",
   "numpy",
   "pedalboard",
-  "praat-parselmouth",
-  "resampy",
-  "scipy",
+  "requests",
+  "soundfile",
 ]
 
 [project.optional-dependencies]
@@ -31,8 +29,21 @@ dev = [
   "pre-commit",
   "black",
   "flake8",
-  "basedpyright"
+  "basedpyright",
+  "pytest",
 ]
+# Only for the legacy robot scraping scripts in to_sort/
+scrape = [
+  "beautifulsoup4",
+  "matplotlib",
+  "opencv-python",
+]
+
+[tool.setuptools.package-data]
+voicedesigner = ["*.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.black]
 line-length = 120

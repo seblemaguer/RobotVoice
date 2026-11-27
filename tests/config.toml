@@ -1,0 +1,28 @@
+[engines.tone]
+label = "Tone"
+type = "tests.engines:Tone"
+voices = ["a", "b"]
+parameters = [
+  { name = "freq", label = "Frequency", min = 50, max = 500, step = 1, default = 140 },
+  { name = "style", label = "Style", choices = ["calm", "happy"], default = "calm" },
+]
+
+[engines.offline]
+type = "rest"
+url = "http://127.0.0.1:9/synth"
+
+[engines.needs_key]
+type = "rest"
+url = "http://127.0.0.1:9/synth"
+headers = { Authorization = "Bearer ${VOICEDESIGNER_TEST_UNSET_KEY}" }
+
+[plugin_defaults."TAL-Vocoder-2"]
+inputmode = 1.0
+
+[presets.empty]
+label = "Empty"
+chain = []
+
+[presets.needs_missing_plugin]
+label = "Hidden"
+chain = [{ plugin = "Not Installed" }]
