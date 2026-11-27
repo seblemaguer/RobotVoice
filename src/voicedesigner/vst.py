@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import numpy.typing as npt
-from pedalboard import load_plugin
+from pedalboard import VST3Plugin, load_plugin
 from pedalboard.io import StreamResampler
 
 from voicedesigner.builtin import BUILTIN_EFFECTS
@@ -29,7 +29,12 @@ HIDDEN_PARAMETERS = re.compile(r"preset|program|reserved\d*(_.*)?|deleted_param|
 class PluginHost:
     """Loads the VST3 plugins of a folder and the built-in effects, discovers their parameters and runs chains of them."""
 
-    def __init__(self, plugins_path: Path, plugin_defaults: dict[str, dict] | None = None):
+    def __init__(
+        self,
+        plugins_path: Path,
+        plugin_defaults: dict[str, dict] | None = None,
+        bundle_plugins: dict[str, list[str]] | None = None,
+    ):
         self._logger = logging.getLogger(self.__class__.__name__)
         self._plugins = {}
         self._initial_state = {}
@@ -38,19 +43,40 @@ class PluginHost:
         paths = [plugins_path] if plugins_path.suffix == ".vst3" else sorted(plugins_path.glob("*.vst3"))
         for path in paths:
             try:
-                plugin = load_plugin(str(path.resolve()))
+                names = VST3Plugin.get_plugin_names_for_file(str(path.resolve()))
             except Exception as e:  # one broken plugin shouldn't take the service down
                 self._logger.warning(f"Ignoring {path}, it can't be loaded: {e}")
                 continue
-            if not plugin.is_effect:
-                self._logger.warning(f"Ignoring {path}, it is not an effect")
+            if len(names) == 1:
+                self._load(path, None, path.stem, plugin_defaults)
                 continue
-            self._add(path.stem, plugin, plugin_defaults)
+            # Bundles such as LSP hold hundreds of plugins taking a second each to load: only the ones asked for
+            wanted = (bundle_plugins or {}).get(path.stem)
+            if not wanted:
+                self._logger.warning(
+                    f"Ignoring {path}: it holds {len(names)} plugins, list those to load in bundle_plugins"
+                )
+            for name in wanted or []:
+                if name in names:
+                    self._load(path, name, name, plugin_defaults)
+                else:
+                    self._logger.warning(f"{path} has no plugin named {name!r}")
 
         if not self._plugins:
             self._logger.warning(f"No VST3 plugin found in {plugins_path}")
         for name, effect in BUILTIN_EFFECTS.items():
             self._add(name, effect(), plugin_defaults)
+
+    def _load(self, path: Path, plugin_name: str | None, name: str, plugin_defaults: dict[str, dict] | None):
+        try:
+            plugin = load_plugin(str(path.resolve()), plugin_name=plugin_name)
+        except Exception as e:  # one broken plugin shouldn't take the service down
+            self._logger.warning(f"Ignoring {name} from {path}, it can't be loaded: {e}")
+            return
+        if not plugin.is_effect:
+            self._logger.warning(f"Ignoring {name} from {path}, it is not an effect")
+            return
+        self._add(name, plugin, plugin_defaults)
 
     def _add(self, name: str, plugin, plugin_defaults: dict[str, dict] | None):
         for parameter, value in (plugin_defaults or {}).get(name, {}).items():

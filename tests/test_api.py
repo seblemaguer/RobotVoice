@@ -1,5 +1,6 @@
 import io
 import tomllib
+from pathlib import Path
 from importlib import resources
 
 import numpy as np
@@ -11,7 +12,8 @@ from voicedesigner.dsp import normalize, rms, to_mono_float
 from voicedesigner.errors import RequestError, SynthesisError
 from voicedesigner.synthesizer import expand_env
 from voicedesigner.synthesizer.rest import RestSynthesizer, fill
-from voicedesigner.vst import INFINITE_FLOOR
+from voicedesigner.builtin import BUILTIN_EFFECTS
+from voicedesigner.vst import INFINITE_FLOOR, PluginHost
 from tests.engines import Tone
 
 PLUGINS = pipeline.plugins.names()
@@ -296,15 +298,14 @@ def test_default_presets_of_one_plugin_differ(client):
                 assert a.shape != b.shape or not np.allclose(a, b, atol=1e-3)
 
 
-@needs_vst
 def test_chain_order_is_respected_and_repeats_rejected(client):
-    if len(PLUGINS) < 2:
-        pytest.skip("needs two plugins")
-    first, second = PLUGINS[:2]
-    a, _ = wav(post(client, chain=[{"plugin": first}, {"plugin": second}]))
-    b, _ = wav(post(client, chain=[{"plugin": second}, {"plugin": first}]))
-    assert a.shape != b.shape or not np.allclose(a, b, atol=1e-4)
-    assert post(client, chain=[{"plugin": first}, {"plugin": first}]).status_code == 400
+    # The built-in effects are always there, and a shift doesn't commute with a time-varying delay
+    flanger = {"plugin": "RobotVoice Flanger", "parameters": {"frequency": 2.0}}
+    shifter = {"plugin": "Frequency Shifter", "parameters": {"shift": 50.0}}
+    a, _ = wav(post(client, chain=[flanger, shifter]))
+    b, _ = wav(post(client, chain=[shifter, flanger]))
+    assert a.shape != b.shape or not np.allclose(a, b, atol=1e-3)
+    assert post(client, chain=[flanger, flanger]).status_code == 400
 
 
 @needs_vst
@@ -434,3 +435,35 @@ def test_builtin_flanger_is_discovered_and_validated(client):
     assert parameters["depth"]["default"] == 10.0
     chain = [{"plugin": "RobotVoice Flanger", "parameters": {"depth": 1000}}]
     assert post(client, chain=chain).status_code == 400
+
+
+def test_frequency_shifter_moves_every_frequency_by_the_same_amount():
+    shifter = pipeline.plugins._plugin("Frequency Shifter")
+    sr = 44100
+    time = np.arange(sr) / sr
+    tones = np.sin(2 * np.pi * 200 * time) + np.sin(2 * np.pi * 400 * time)
+    pipeline.plugins._configure("Frequency Shifter", {"shift": 7.0})
+    shifted = shifter(np.stack((tones, tones)).astype(np.float32), sr)[0]
+    pipeline.plugins.reset("Frequency Shifter")
+    spectrum = np.abs(np.fft.rfft(shifted))
+    peaks = sorted(np.argsort(spectrum)[-2:])  # 1 Hz bins
+    assert peaks == [207, 407], "harmonics should no longer be multiples of the pitch"
+
+
+lsp = pytest.mark.skipif(
+    not (Path(__file__).parents[1] / "VSTs" / "lsp-plugins.vst3").exists(), reason="LSP not installed"
+)
+
+
+@pytest.mark.skipif("Deesser Stereo" not in PLUGINS, reason="LSP not installed where the backend looks")
+def test_only_the_listed_plugins_of_a_bundle_are_loaded():
+    listed = {"Parametric Equalizer x8 Stereo", "Deesser Stereo", "Compressor Stereo", "Limiter Stereo"}
+    assert listed <= set(PLUGINS)
+    assert "Parametric Equalizer x16 Stereo" not in PLUGINS
+
+
+@lsp
+def test_unlisted_bundles_are_skipped_with_a_warning(caplog):
+    host = PluginHost(Path(__file__).parents[1] / "VSTs" / "lsp-plugins.vst3", bundle_plugins={})
+    assert host.names() == list(BUILTIN_EFFECTS)
+    assert "bundle_plugins" in caplog.text

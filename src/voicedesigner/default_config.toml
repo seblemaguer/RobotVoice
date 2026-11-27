@@ -43,6 +43,11 @@ parameters = [
 # label = "XTTS"
 # type = "my_package.my_module:MyXTTS"  # the other keys are given to its constructor
 
+# Bundles holding several plugins: only those listed are loaded, as LSP's 198 would take minutes. Their names are in
+# the warning the backend logs at startup.
+[bundle_plugins]
+lsp-plugins = ["Parametric Equalizer x8 Stereo", "Deesser Stereo", "Compressor Stereo", "Limiter Stereo"]
+
 # Initial settings of VST plugins. Without notes to play, the vocoder needs to take its carrier from the audio.
 [plugin_defaults."TAL-Vocoder-2"]
 inputmode = 1.0

@@ -53,8 +53,11 @@ To only run one of them on a machine, name it: `docker compose up -d --build bac
 - **An engine.** The default ones are a VITS server listening on `localhost:5000` (not part of this repository, it
   receives `POST /synth {"text": ...}` and answers a WAV; `VITS_URL` changes its address), and
   [espeak-ng](https://github.com/espeak-ng/espeak-ng) if the program is installed.
-- **VST3 plugins,** in `VSTs/` (or `VOICEDESIGNER_VST_DIR`). Without them speech is returned unprocessed. The Docker
-  image includes [TAL-Vocoder-2](https://tal-software.com/products/tal-vocoder).
+- **VST3 plugins,** in `VSTs/` (or `VOICEDESIGNER_VST_DIR`). `scripts/install_plugins.sh` downloads the free ones the
+  presets use: [LSP](https://lsp-plug.in), [Dragonfly Reverb](https://michaelwillis.github.io/dragonfly-reverb/) and
+  [TAL-Vocoder-2](https://tal-software.com/products/tal-vocoder). The Auburn Sounds plugins (Graillon 3, Lens, Selene)
+  have free editions to download from [their site](https://www.auburnsounds.com). Presets whose plugins are missing are
+  hidden. The Docker image only includes TAL-Vocoder-2.
 
 | Variable | Default | |
 |---|---|---|
@@ -119,7 +122,14 @@ steps (flanger first).
 ## Add a plugin
 
 Drop a `.vst3` in `VSTs/` (or `VOICEDESIGNER_VST_DIR`) and restart: it appears in the client and the API, with all its
-parameters, without configuration. To name a chain, add it to the presets of the configuration:
+parameters, without configuration. A bundle holding several plugins, such as LSP's 198, is only loaded for the plugins
+listed in `bundle_plugins` in the configuration, as each takes about a second to load.
+
+Plugins whose parameters are generic slots, renamed by the effect chosen in them (Surge XT Effects, Airwindows
+Consolidated), can't be driven this way.
+
+Two effects are built in: `RobotVoice Flanger` and `Frequency Shifter`, which moves every frequency by the same number
+of hertz, so that harmonics are no longer multiples of the pitch. To name a chain, add it to the presets of the configuration:
 
 ```toml
 [presets.compressed_room]

@@ -64,4 +64,22 @@ class RobotVoiceFlanger(BuiltinEffect):
         return np.stack([self._flange(channel, modwave) for channel in audio])
 
 
-BUILTIN_EFFECTS = {"RobotVoice Flanger": RobotVoiceFlanger}
+class FrequencyShifter(BuiltinEffect):
+    """Moves every frequency by the same number of hertz (Bode shifter): harmonics stop being multiples of the pitch."""
+
+    def __init__(self):
+        self.__dict__["parameters"] = {"shift": Parameter("Shift", -200.0, 200.0, 0.0, "Hz")}
+
+    def __call__(self, audio: npt.NDArray, sr: int, reset: bool = True) -> npt.NDArray:
+        # The analytic signal (negative frequencies removed) turned by the shift, over the whole sound at once
+        n = audio.shape[-1]
+        spectrum = np.fft.fft(audio, axis=-1)
+        spectrum[..., 1 : (n + 1) // 2] *= 2
+        spectrum[..., (n + 1) // 2 :] = 0
+        if n % 2 == 0:
+            spectrum[..., n // 2] /= 2
+        analytic = np.fft.ifft(spectrum, axis=-1)
+        return np.real(analytic * np.exp(2j * np.pi * self.shift * np.arange(n) / sr)).astype(np.float32)
+
+
+BUILTIN_EFFECTS = {"RobotVoice Flanger": RobotVoiceFlanger, "Frequency Shifter": FrequencyShifter}

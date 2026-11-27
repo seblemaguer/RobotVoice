@@ -26,7 +26,9 @@ def load_config() -> dict:
 
 config = load_config()
 engines = build_engines(config["engines"])
-plugins = PluginHost(Path(os.environ.get("VOICEDESIGNER_VST_DIR", "./VSTs")), config.get("plugin_defaults"))
+plugins = PluginHost(
+    Path(os.environ.get("VOICEDESIGNER_VST_DIR", "./VSTs")), config.get("plugin_defaults"), config.get("bundle_plugins")
+)
 
 # Plugin instances are shared and hold their settings, so calls take turns
 _plugins_lock = threading.Lock()
